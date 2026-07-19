@@ -835,7 +835,25 @@ def clean_far_edge(mask_edge, mask_edge_with_id, context_edge, mask, info_on_pix
     return far_edge, uncleaned_far_edge, far_edge_with_id, near_edge_with_id
 
 def get_MiDaS_samples(image_folder, depth_folder, config, specific=None, aft_certain=None):
-    lines = [os.path.splitext(os.path.basename(xx))[0] for xx in glob.glob(os.path.join(image_folder, '*' + config['img_format']))]
+    # 兼容旧 img_format (str) 和新 img_formats (list)
+    img_formats = config.get('img_formats', [config.get('img_format', '.jpg')])
+    # 收集所有格式的图片，按名称去重
+    seen = set()
+    lines = []
+    for fmt in img_formats:
+        for xx in glob.glob(os.path.join(image_folder, '*' + fmt)):
+            name = os.path.splitext(os.path.basename(xx))[0]
+            if name not in seen:
+                seen.add(name)
+                lines.append(name)
+    # 构建名称→扩展名映射
+    name_to_ext = {}
+    for name in lines:
+        for fmt in img_formats:
+            fpath = os.path.join(image_folder, name + fmt)
+            if os.path.exists(fpath):
+                name_to_ext[name] = fmt
+                break
     samples = []
     generic_pose = np.eye(4)
     assert len(config['traj_types']) == len(config['x_shift_range']) ==\
@@ -869,7 +887,7 @@ def get_MiDaS_samples(image_folder, depth_folder, config, specific=None, aft_cer
         samples.append({})
         sdict = samples[-1]            
         sdict['depth_fi'] = os.path.join(depth_folder, seq_dir + config['depth_format'])
-        sdict['ref_img_fi'] = os.path.join(image_folder, seq_dir + config['img_format'])
+        sdict['ref_img_fi'] = os.path.join(image_folder, seq_dir + name_to_ext.get(seq_dir, img_formats[0]))
         H, W = imageio.imread(sdict['ref_img_fi']).shape[:2]
         sdict['int_mtx'] = np.array([[max(H, W), 0, W//2], [0, max(H, W), H//2], [0, 0, 1]]).astype(np.float32)
         if sdict['int_mtx'].max() > 1:
@@ -1072,22 +1090,22 @@ def refine_color_around_edge(mesh, info_on_pix, edge_ccs, config, spdb=False):
         far_nodes = set()
         near_nodes = set()
         end_nodes = set()        
-        for i in range(5):
+        for i in range(config.get('color_refine_iter', 5)):
             if i == 0:
                 for edge_node in edge_cc:
                     if mesh.nodes[edge_node].get('depth_edge_dilate_2_color_flag') is not True:
                         break
-                    if mesh.nodes[edge_node].get('inpaint_id') == 1:
+                    if mesh.nodes[edge_node].get('inpaint_id') is not None:
                         near_nodes.add(edge_node)
                         tmp_node = mesh.nodes[edge_node].get('far')
                         tmp_node = set(tmp_node) if tmp_node is not None else set()
                         tmp_far_nodes |= tmp_node
                 rmv_tmp_far_nodes = set()
                 for far_node in tmp_far_nodes:
-                    if not(mesh.has_node(far_node) and mesh.nodes[far_node].get('inpaint_id') == 1):
+                    if not(mesh.has_node(far_node) and mesh.nodes[far_node].get('inpaint_id') is not None):
                         rmv_tmp_far_nodes.add(far_node)
                 if len(tmp_far_nodes - rmv_tmp_far_nodes) == 0:
-                    break                        
+                    break
                 else:
                     for near_node in near_nodes:
                         near_maps[near_node[0], near_node[1]] = True
@@ -1096,7 +1114,7 @@ def refine_color_around_edge(mesh, info_on_pix, edge_ccs, config, spdb=False):
                                     if mesh.nodes[near_node].get('real_depth') is None else mesh.nodes[near_node]['real_depth']
                         mesh.nodes[near_node]['backup_color'] = mesh.nodes[near_node]['color']
                 for far_node in tmp_far_nodes:
-                    if mesh.has_node(far_node) and mesh.nodes[far_node].get('inpaint_id') == 1:
+                    if mesh.has_node(far_node) and mesh.nodes[far_node].get('inpaint_id') is not None:
                         far_nodes.add(far_node)
                         far_maps[far_node[0], far_node[1]] = True
                         mesh.nodes[far_node]['refine_rgbd'] = True
@@ -1116,7 +1134,7 @@ def refine_color_around_edge(mesh, info_on_pix, edge_ccs, config, spdb=False):
                 for ne_node in mesh.neighbors(node):
                     if far_maps[ne_node[0], ne_node[1]] == False and \
                         near_maps[ne_node[0], ne_node[1]] == False:
-                        if mesh.nodes[ne_node].get('inpaint_id') == 1:
+                        if mesh.nodes[ne_node].get('inpaint_id') is not None:
                             new_tmp_near_nodes.add(ne_node)
                             near_maps[ne_node[0], ne_node[1]] = True
                             mesh.nodes[ne_node]['refine_rgbd'] = True
@@ -1133,7 +1151,7 @@ def refine_color_around_edge(mesh, info_on_pix, edge_ccs, config, spdb=False):
                 for ne_node in mesh.neighbors(node):
                     if far_maps[ne_node[0], ne_node[1]] == False and \
                         near_maps[ne_node[0], ne_node[1]] == False:
-                        if mesh.nodes[ne_node].get('inpaint_id') == 1:
+                        if mesh.nodes[ne_node].get('inpaint_id') is not None:
                             new_tmp_far_nodes.add(ne_node)
                             far_maps[ne_node[0], ne_node[1]] = True
                             mesh.nodes[ne_node]['refine_rgbd'] = True

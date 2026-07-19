@@ -208,25 +208,31 @@ def process_image(sample, config, device, models):
     return True
 
 
-def list_available_images(src_folder, img_format):
-    """列出所有可用的输入图片"""
-    pattern = os.path.join(src_folder, '*' + img_format)
+def list_available_images(src_folder, img_formats):
+    """列出所有可用的输入图片（支持多格式）"""
     import glob as _glob
-    files = sorted(_glob.glob(pattern))
-    return [os.path.splitext(os.path.basename(f))[0] for f in files]
+    seen = set()
+    result = []
+    for fmt in img_formats:
+        for f in sorted(_glob.glob(os.path.join(src_folder, '*' + fmt))):
+            name = os.path.splitext(os.path.basename(f))[0]
+            if name not in seen:
+                seen.add(name)
+                result.append(name)
+    return result
 
 
-def select_images(src_folder, img_format, specific_from_config):
+def select_images(src_folder, img_formats, specific_from_config):
     """
     选择要处理的图片:
     - specific_from_config 非空 → 直接使用
     - 只有一张图 → 自动选择
     - 多张图 → 交互式选择
     """
-    available = list_available_images(src_folder, img_format)
+    available = list_available_images(src_folder, img_formats)
 
     if len(available) == 0:
-        print(f"ERROR: 在 {src_folder}/ 中没有找到 *{img_format} 图片")
+        print(f"ERROR: 在 {src_folder}/ 中没有找到 {img_formats} 格式的图片")
         print(f"请将图片放入 {src_folder}/ 文件夹后重试")
         sys.exit(1)
 
@@ -283,7 +289,9 @@ def main():
     print(f"Running on device: {device}")
 
     # ── 选择图片 ──
-    selected = select_images(config['src_folder'], config['img_format'],
+    # 兼容旧 img_format (str) 和新 img_formats (list)
+    img_formats = config.get('img_formats', [config.get('img_format', '.jpg')])
+    selected = select_images(config['src_folder'], img_formats,
                              config.get('specific', ''))
 
     # ── 加载模型 (只加载一次，所有图片复用) ──
