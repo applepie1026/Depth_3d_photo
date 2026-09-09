@@ -1,0 +1,60 @@
+depth_edge_model_ckpt: checkpoints/edge-model.pth
+depth_feat_model_ckpt: checkpoints/depth-model.pth
+rgb_feat_model_ckpt: checkpoints/color-model.pth
+MiDaS_model_ckpt: MiDaS/model.pt
+use_boostmonodepth: False
+fps: 30
+num_frames: 60
+x_shift_range: [0.00, 0.00, -0.01, -0.01]
+y_shift_range: [0.00, 0.00, -0.01, -0.01]
+z_shift_range: [-0.05, -0.05, -0.05, -0.05]
+traj_types: ['double-straight-line', 'double-straight-line', 'circle', 'circle']
+video_postfix: ['dolly-zoom-in', 'zoom-in', 'circle', 'swing']
+specific: ''
+longer_side_len: 640
+src_folder: image
+depth_folder: depth
+mesh_folder: mesh
+video_folder: video
+load_ply: False
+save_ply: True
+ply_binary: True  # binary_little_endian (fast), False=ASCII (legacy)
+ply_subsample: 1  # 1=off(recommended), 2=merge 2x2→1(experimental, edge artifacts)
+fast_mode: False   # 默认开启：跳过边界外推 + 只跑一轮补全(~10s)；置 False 得完整外推(alpha=5)+双轮补全(~50s)
+inference_video: True
+gpu_ids: 0
+offscreen_rendering: False
+img_formats: ['.jpg', '.jpeg', '.png']
+depth_format: '.npy'
+require_midas: False
+depth_threshold: 0.008
+ext_edge_threshold: 0.002
+sparse_iter: 5
+filter_size: [7, 7, 5, 5, 5]
+sigma_s: 4.0
+sigma_r: 0.5
+redundant_number: 12
+background_thickness: 20
+context_thickness: 40
+background_thickness_2: 10
+context_thickness_2: 20
+discount_factor: 1.00
+color_refine_iter: 30  # 颜色融合扩展像素数 (默认5, 越大修复边界越自然)
+log_depth: True
+largest_size: 768
+depth_edge_dilate: 8
+depth_edge_dilate_2: 5
+extrapolate_border: True
+extrapolation_thickness: 15
+max_depth_edges: 60
+repeat_inpaint_edge: True
+crop_border: [0.03, 0.03, 0.05, 0.03]
+anti_flickering: True
+
+# Depth Anything V2 (optional depth backend, default off)
+use_depth_anything: True
+depth_anything_ckpt: checkpoints/depth_anything_v2_vits.pth
+depth_anything_encoder: vits          # vits / vitb / vitl / vitg
+depth_anything_input_size: 420        # must be multiple of 14
+depth_anything_disp_gamma: 0.5       # outlier clip + pow compress (limited effect due to min-max norm)
+disp_rescale: 0.8                   # key param: smaller=less parallax (default 3.0, DA-V2建议1.0-2.0)

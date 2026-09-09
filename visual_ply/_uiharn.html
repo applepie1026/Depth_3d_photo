@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>ui harness</title></head>
+<body style="margin:0">
+<iframe id="iv" src="index.html" style="width:1080px;height:760px;border:0"></iframe>
+<script>
+(function () {
+  'use strict';
+  var iv = document.getElementById('iv');
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function waitApp() {
+    return sleep(80).then(function () {
+      if (iv.contentWindow && iv.contentWindow.PLYApp) return;
+      return waitApp();
+    });
+  }
+  waitApp().then(function () {
+    return iv.contentWindow.PLYApp.openFolder && sleep(0); // 不真正开目录框
+  }).then(function () {
+    return fetch('../output/moon/mesh/moon.ply').then(function (res) {
+      if (!res.ok) throw new Error('fetch ' + res.status);
+      return res.arrayBuffer();
+    }).then(function (ab) {
+      var w = iv.contentWindow;
+      var file = {
+        name: 'moon.ply', size: ab.byteLength,
+        arrayBuffer: function () { return Promise.resolve(ab); },
+        text: function () { return Promise.resolve(new TextDecoder().decode(new Uint8Array(ab))); },
+        slice: function (s, e) { return { arrayBuffer: function () { return Promise.resolve(new Uint8Array(ab).subarray(s, e).buffer); } }; }
+      };
+      w.PLYApp.addFiles([file]);
+      return sleep(4000);   // 等解析 + 渲染
+    });
+  }).then(function () {
+    var w = iv.contentWindow;
+    var doc = w.document;
+    var st = w.PLYApp.getState();
+    console.log('HARNESS welcomeHidden=', doc.getElementById('welcome').classList.contains('hidden'),
+      'appbarHidden=', doc.getElementById('appbar').classList.contains('hidden'),
+      'opts=', doc.getElementById('plySelect').options.length,
+      'loaded=', st.loadedName,
+      'hasModel=', w.PLYApp.hasModel(),
+      'counts=', st.pointCount + '/' + st.faceCount);
+  }).catch(function (e) {
+    console.log('HARNESS ERR ' + (e && e.stack || e));
+  });
+})();
+</script>
+</body>
+</html>

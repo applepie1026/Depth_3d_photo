@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>3D Photo PLY Viewer</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<input type="file" id="inFolder" webkitdirectory multiple hidden>
+
+<div id="app">
+  <!-- 顶栏 -->
+  <header id="topbar">
+    <div class="tb-left">
+      <button id="btnFolder" title="选择含 .ply 的文件夹">打开文件夹</button>
+    </div>
+    <div id="fileName">3D Photo — PLY Viewer</div>
+    <div class="tb-right">
+      <button id="btnLayers" title="alpha 图层过滤">图层</button>
+      <button id="btnReset" title="复位 (R)">复位</button>
+    </div>
+  </header>
+
+  <!-- PLY 下拉栏（选好文件夹后出现） -->
+  <div id="appbar" class="hidden">
+    <label for="plySelect">PLY</label>
+    <select id="plySelect"></select>
+    <span id="plyCount"></span>
+  </div>
+
+  <!-- 中部 -->
+  <div id="body">
+    <main id="stage">
+      <!-- three.js canvas 插入此处 -->
+
+      <!-- 空状态欢迎页 -->
+      <div id="welcome">
+        <h1>3D Photo Viewer</h1>
+        <p class="sub">纯前端 · file:// 双击即用 · 离线可用</p>
+        <div class="btns">
+          <button id="btnPickFolder" class="primary">📁 选择文件夹</button>
+        </div>
+        <p class="hint">选择项目的 <b>output</b> 文件夹，随后从上方下拉菜单挑选 PLY 自动渲染<br>
+        也可把 .ply 文件 / 文件夹直接拖进窗口<br>
+        左键拖动=旋转视差(陀螺仪)　Shift+拖动=平移视差　滚轮=缩放　R=复位</p>
+      </div>
+
+      <!-- 加载遮罩 -->
+      <div id="loading" class="hidden">
+        <div id="loadText">解析中…</div>
+        <div id="progressTrack"><div id="progressFill"></div></div>
+      </div>
+
+      <!-- 拖放遮罩 -->
+      <div id="dropmask" class="hidden">松开以载入 PLY</div>
+
+      <!-- 图层过滤面板 -->
+      <div id="layerPanel" class="hidden">
+        <div class="lp-head"><span>图层过滤 (alpha)</span><button id="lpClose">✕</button></div>
+        <div id="layerList"></div>
+        <div class="lp-legend">1=原图 · 4=遮挡修补 · 5=外推边界 · 其余=inpaint 第N层</div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 底栏 -->
+  <footer id="bottombar">
+    <span>X:<b id="stX">0%</b></span>
+    <span>Y:<b id="stY">0%</b></span>
+    <span>Yaw:<b id="stYaw">0°</b></span>
+    <span>Pitch:<b id="stPitch">0°</b></span>
+    <span>FOV:<b id="stFov">53°</b></span>
+    <span id="stCounts"></span>
+    <span class="hint">拖动旋转 ｜ Shift+平移 ｜ 滚轮缩放 ｜ R 复位</span>
+  </footer>
+</div>
+
+<!-- 经典脚本按依赖顺序引入（file:// 下禁 ES Module / importmap） -->
+<script src="libs/three.min.js"></script>
+<script src="js/ply-parser.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/interactions.js"></script>
+<script src="js/layers.js"></script>
+<script src="js/measure.js"></script>
+<script src="js/file-loader.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

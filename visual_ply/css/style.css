@@ -1,0 +1,227 @@
+/* style.css — 主题延续旧版配色 #0d0d1a / #1a1a2e / #e94560，全屏响应式 */
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: #0d0d1a;
+  color: #eee;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+#app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 顶栏 ---------- */
+#topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: #1a1a2e;
+  border-bottom: 1px solid #2a2a3e;
+  flex-shrink: 0;
+  gap: 8px;
+}
+#topbar button {
+  padding: 4px 12px;
+  border: 1px solid #3a3a50;
+  border-radius: 6px;
+  background: rgba(255,255,255,.04);
+  color: #ccc;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#topbar button:hover { background: rgba(255,255,255,.10); color: #fff; }
+#fileName {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  min-width: 0;
+}
+.tb-left, .tb-right { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* ---------- 中部 ---------- */
+
+/* PLY 下拉栏（选好文件夹后出现） */
+#appbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  background: #151528;
+  border-bottom: 1px solid #2a2a3e;
+  flex-shrink: 0;
+}
+#appbar.hidden { display: none; }
+#appbar label { font-size: 11px; color: #8a8aa5; flex-shrink: 0; }
+#appbar select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  background: #0d0d1a;
+  border: 1px solid #33334a;
+  border-radius: 6px;
+  color: #ddd;
+  font-size: 12px;
+  outline: none;
+}
+#appbar #plyCount { font-size: 11px; color: #6a6a8a; flex-shrink: 0; }
+
+/* 渲染区（letterbox 由 scene.js 用 canvas 内联 margin 居中） */
+#body {
+  flex: 1;
+  min-height: 0;
+}
+#stage {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: #0d0d1a;
+}
+/* 触摸手势交给应用的 pointer 事件（否则浏览器接管滚动，pointercancel 打断拖拽） */
+#stage canvas { touch-action: none; }
+
+/* ---------- 空状态 ---------- */
+#welcome {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(1200px 600px at 50% 0%, #14142a, #0d0d1a 70%);
+  text-align: center;
+  padding: 20px;
+}
+#welcome h1 { font-size: 28px; margin-bottom: 6px; color: #f2f2f8; }
+#welcome.hidden { display: none; }   /* 关键：进入渲染后隐藏欢迎覆盖层 */
+#welcome .sub { color: #8a8aa5; font-size: 13px; margin-bottom: 26px; }
+#welcome .btns { display: flex; gap: 12px; }
+#welcome button {
+  padding: 11px 20px;
+  font-size: 15px;
+  border-radius: 10px;
+  border: 1px solid #3a3a58;
+  background: transparent;
+  color: #ddd;
+  cursor: pointer;
+}
+#welcome button.primary { background: #e94560; color: #fff; border-color: #e94560; font-weight: 600; }
+#welcome button.primary:hover { background: #d63852; }
+#welcome button:not(.primary):hover { background: rgba(255,255,255,.07); }
+#welcome .hint { margin-top: 28px; color: #5a5a75; font-size: 12px; line-height: 1.9; }
+
+/* ---------- 加载遮罩 ---------- */
+#loading {
+  position: absolute;
+  left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  width: 300px;
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(10,10,22,.9);
+  border: 1px solid #2a2a44;
+  text-align: center;
+}
+#loading.hidden { display: none; }
+#loadText { font-size: 13px; color: #ccc; margin-bottom: 10px; }
+#progressTrack {
+  height: 6px;
+  border-radius: 3px;
+  background: #2a2a44;
+  overflow: hidden;
+}
+#progressFill {
+  height: 100%;
+  width: 0%;
+  background: #e94560;
+  border-radius: 3px;
+  transition: width .15s linear;
+}
+
+/* ---------- 拖放遮罩 ---------- */
+#dropmask {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13,13,26,.82);
+  border: 3px dashed #e94560;
+  font-size: 20px;
+  color: #fff;
+  pointer-events: none;
+}
+#dropmask.hidden { display: none; }
+
+/* ---------- 图层面板 ---------- */
+#layerPanel {
+  position: absolute;
+  top: 12px; right: 12px;
+  z-index: 25;
+  width: 240px;
+  max-height: 70%;
+  background: rgba(18,18,34,.96);
+  border: 1px solid #2f2f4c;
+  border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#layerPanel.hidden { display: none; }
+.lp-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 10px;
+  background: #1a1a2e;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid #2a2a44;
+}
+.lp-head button { background: none; border: none; color: #888; cursor: pointer; font-size: 13px; }
+#layerList { flex: 1; overflow-y: auto; padding: 6px 8px; }
+.layer-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 2px;
+  font-size: 12px;
+  color: #ccc;
+  cursor: pointer;
+}
+.layer-item input { accent-color: #e94560; cursor: pointer; }
+.layer-item .dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+.layer-item .cnt { margin-left: auto; color: #777; font-size: 11px; }
+.lp-legend { padding: 6px 10px; font-size: 10px; color: #666; border-top: 1px solid #22223a; }
+
+/* ---------- 底栏 ---------- */
+#bottombar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 5px 14px;
+  background: #1a1a2e;
+  border-top: 1px solid #2a2a3e;
+  font-size: 11px;
+  color: #777;
+  flex-shrink: 0;
+}
+#bottombar b { color: #bbb; font-weight: 600; }
+#bottombar .hint { color: #555; margin-left: 6px; }
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #33334e; border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }

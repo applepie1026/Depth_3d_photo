@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# Model checkpoints (large files)
+checkpoints/
+*.pth
+*.ckpt
+*.onnx
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Nested git repos (submodules)
+BoostingMonocularDepth/
+
+# Environment / config
+.env
+.env.local
+*.log
+
+# Large model files (not in checkpoints/)
+MiDaS/model.pt
+
+# Generated output
+mesh/
+depth/
+video/
+output/
+results/
+
+# IDE 内部计划
+.zcode/
+
+# 输入图像（不入库）
+image/
+
+# 方案 / 报告文档（不入库；README.md / DOCUMENTATION.md 保留）
+/DepthAnythingV2接入方案.md
+/PLY前端查看器重构方案.md
+/PLY查看器前端评审报告.md
+/PLY大小压缩实施方案.md
