@@ -194,11 +194,20 @@ def get_neighbors(mesh, node):
     return [*mesh.neighbors(node)]
 
 def generate_face(mesh, info_on_pix, config):
-    H, W = mesh.graph['H'], mesh.graph['W']
+    """按 mesh 图结构生成三角面（face_mode 可配）。
+
+    face_mode == 'quad'（默认）: 4 邻域上/下/左/右各恰有 1 个邻居的内点，
+        对右&下邻居发 (下, 自身, 右)、对左&上发 (上, 自身, 左) —— 全网格合成每格
+        SE+NW 两条对角剖分（2 三角/格，面数较 4-fan 约减半）。
+        方向缺邻居 / 多邻居（多层堆叠）等不完整节点回退传统 4-fan 填缝。
+    face_mode == 'fan': 传统 4-fan（保留原行为，语义回退）。
+    最后精确去重（ASCII 输出为字符串行，跳过去重）。
+    """
     str_faces = []
-    num_node = len(mesh.nodes)
     ply_flag = config.get('save_ply')
     ply_binary = config.get('ply_binary', True) if ply_flag else False
+    face_mode = config.get('face_mode', 'quad')
+
     def out_fmt(input, cur_id_b, cur_id_self, cur_id_a, ply_flag):
         if ply_flag is True:
             if ply_binary:
@@ -207,38 +216,43 @@ def generate_face(mesh, info_on_pix, config):
                 input.append(' '.join([str(cur_id_b), str(cur_id_self), str(cur_id_a)]) + '\n')
         else:
             input.append([cur_id_b, cur_id_self, cur_id_a])
+
     mesh_nodes = mesh.nodes
     for node in mesh_nodes:
         cur_id_self = mesh_nodes[node]['cur_id']
-        ne_nodes = get_neighbors(mesh, node)
-        four_dir_nes = {'up': [], 'left': [],
-                        'down': [], 'right': []}
-        for ne_node in ne_nodes:
-            store_tuple = [ne_node, mesh_nodes[ne_node]['cur_id']]
-            if ne_node[0] == node[0]:
-                if ne_node[1] == ne_node[1] - 1:
-                    four_dir_nes['left'].append(store_tuple)
-                else:
-                    four_dir_nes['right'].append(store_tuple)
+        up, down, left, right = [], [], [], []
+        for ne_node in get_neighbors(mesh, node):
+            dr = ne_node[0] - node[0]   # row offset（x 坐标）
+            dc = ne_node[1] - node[1]   # col offset（y 坐标）
+            if dr == 0 and dc == 0:
+                continue                # 同像素多层孪生：不构成单位格面，跳过
+            st = [ne_node, mesh_nodes[ne_node]['cur_id']]
+            if dr == 0:
+                (left if dc < 0 else right).append(st)
             else:
-                if ne_node[0] == ne_node[0] - 1:
-                    four_dir_nes['up'].append(store_tuple)
-                else:
-                    four_dir_nes['down'].append(store_tuple)
-        for node_a, cur_id_a in four_dir_nes['up']:
-            for node_b, cur_id_b in four_dir_nes['right']:
-                out_fmt(str_faces, cur_id_b, cur_id_self, cur_id_a, ply_flag)
-        for node_a, cur_id_a in four_dir_nes['right']:
-            for node_b, cur_id_b in four_dir_nes['down']:
-                out_fmt(str_faces, cur_id_b, cur_id_self, cur_id_a, ply_flag)
-        for node_a, cur_id_a in four_dir_nes['down']:
-            for node_b, cur_id_b in four_dir_nes['left']:
-                out_fmt(str_faces, cur_id_b, cur_id_self, cur_id_a, ply_flag)
-        for node_a, cur_id_a in four_dir_nes['left']:
-            for node_b, cur_id_b in four_dir_nes['up']:
-                out_fmt(str_faces, cur_id_b, cur_id_self, cur_id_a, ply_flag)
+                (up if dr < 0 else down).append(st)
+        # quad：四方向各恰有 1 个邻居 → 只发 SE/NW 两条对角；否则回退 fan 填缝
+        if face_mode == 'quad' and len(up) == 1 and len(down) == 1 \
+                and len(left) == 1 and len(right) == 1:
+            out_fmt(str_faces, down[0][1], cur_id_self, right[0][1], ply_flag)   # (下, 自身, 右)
+            out_fmt(str_faces, up[0][1], cur_id_self, left[0][1], ply_flag)      # (上, 自身, 左)
+        else:
+            # 传统 4-fan：行邻域 × 列邻域 各发一条对角（跨象限铺满）
+            for node_a, cur_id_a in left + right:          # 列邻居
+                for node_b, cur_id_b in up + down:         # 行邻居
+                    out_fmt(str_faces, cur_id_b, cur_id_self, cur_id_a, ply_flag)
 
-    return str_faces
+    if ply_flag is True and not ply_binary:
+        return str_faces                                   # ASCII：字符串行，跳过去重
+    # 精确去重（binary / 非 PLY 数组路径）
+    if len(str_faces) == 0:
+        return str_faces
+    faces_arr = np.asarray(str_faces, dtype=np.int32)
+    if len(faces_arr) > 1:
+        sorted_f = np.sort(faces_arr, axis=1)
+        _, unique_idx = np.unique(sorted_f, axis=0, return_index=True)
+        faces_arr = faces_arr[np.sort(unique_idx)]
+    return faces_arr.tolist()
 
 def reassign_floating_island(mesh, info_on_pix, image, depth):
     H, W = mesh.graph['H'], mesh.graph['W'],
@@ -1832,6 +1846,7 @@ def write_ply(image,
               depth_edge_model_init,
               depth_feat_model):
     depth = depth.astype(np.float64)
+    H_photo, W_photo = image.shape[:2]   # 原图像素（noext），供减面/补面/UV 导出一致使用
     input_mesh, xy2depth, image, depth = create_mesh(depth, image, int_mtx, config)
 
     H, W = input_mesh.graph['H'], input_mesh.graph['W']
@@ -2021,11 +2036,6 @@ def write_ply(image,
             node_raw_colors = []  # [(r,g,b,a), ...] int
         else:
             node_str_list = []
-        # 收集像素坐标用于后续平坦区域降采样
-        # 收集像素坐标用于后续平坦区域降采样
-        do_subsample = config.get('ply_subsample', 1) > 1
-        if do_subsample:
-            vertex_pix_xy = []
     else:
         node_str_color = []
         node_str_point = []
@@ -2081,26 +2091,53 @@ def write_ply(image,
                     node_raw_colors.append(str_color)
                 else:
                     node_str_list.append(' '.join(str_pt) + ' ' + ' '.join(str_color) + '\n')
-                if do_subsample:
-                    vertex_pix_xy.append((pix_xy[0], pix_xy[1]))
             else:
                 node_str_color.append(str_color)
                 node_str_point.append(str_pt)
     str_faces = generate_face(input_mesh, info_on_pix, config)
-    if config['save_ply'] is True and ply_binary and do_subsample:
-        # ── 平坦区域降采样：每 stride×stride 像素合并为 1 个顶点 ──
+    if config['save_ply'] is True and ply_binary:
+        # ── 处理链（仅 ply_binary=True 启用）：② 减面 → ③ 补面 → ④⑤ UV 导出 ──
         verts_arr = np.array(node_raw_verts, dtype=np.float32)
         colors_arr = np.array(node_raw_colors, dtype=np.uint8)
         faces_arr = np.array(str_faces, dtype=np.int32)
-        pix_xy_arr = np.array(vertex_pix_xy, dtype=np.int32)
-        verts_arr, colors_arr, faces_arr = apply_mesh_subsample(
-            verts_arr, colors_arr, faces_arr, pix_xy_arr, config)
+        # 顶点 → 原图像素标签（row, col），供减面 / 补面一致使用
+        pix_arr = _verts_photo_pixel(verts_arr, H_photo, W_photo)
+        stride = int(config.get('ply_subsample', 1))
+        if stride > 1:
+            n_before = len(verts_arr)
+            verts_arr, colors_arr, faces_arr, pix_arr = apply_mesh_subsample(
+                verts_arr, colors_arr, faces_arr, pix_arr, config)
+            print(f"  Subsample (stride={stride}): {n_before}→{len(verts_arr)} verts, "
+                  f"faces filtered to {len(faces_arr)}")
+        faces_arr, n_fill = fill_open_cells_precise(verts_arr, colors_arr, faces_arr, pix_arr,
+                                                    H_photo, W_photo,
+                                                    float(config.get('depth_threshold', 0.05)))
+        print(f"  [补洞] 精确桥接 {n_fill} 个")
+        if config.get('uv_export', False) is True:
+            try:
+                from export_uv_textured_ply import export_uv_from_data
+            except Exception as exc:
+                print(f"  [UV导出] skipped: cannot import export_uv_textured_ply ({exc})")
+            else:
+                uv_name = (ply_name[:-4] + '_uv.ply'
+                           if ply_name.lower().endswith('.ply') else ply_name + '_uv.ply')
+                rgb_path = config.get('uv_ref_img')
+                if rgb_path is None:
+                    print("  [UV导出] skipped: uv_export=True 但未提供 uv_ref_img "
+                          "(离线 CLI 转换可用)")
+                else:
+                    _, verts_sm, _ = export_uv_from_data(
+                        verts_arr, colors_arr, faces_arr, int(H_photo), int(W_photo),
+                        float(input_mesh.graph['hFov']), float(input_mesh.graph['vFov']),
+                        rgb_path=rgb_path, output_ply=uv_name,
+                        EXTR=float(config.get('uv_extrapolation', 60)),
+                        tex_maxlen=int(config.get('uv_tex_maxlen', 0)),
+                        edge_smooth_iters=int(config.get('uv_edge_smooth_iters', 2)),
+                        disp_tau=float(config.get('depth_threshold', 0.05)))
+                    verts_arr = verts_sm      # 平滑后 verts → legacy 与 UV PLY 几何一致
         node_raw_verts = verts_arr.tolist()
         node_raw_colors = colors_arr.tolist()
         str_faces = faces_arr.tolist()
-        print(f"  Subsample (stride={config['ply_subsample']}): "
-              f"{len(vertex_pix_xy)}→{len(node_raw_verts)} verts, "
-              f"faces filtered to {len(str_faces)}")
     if config['save_ply'] is True:
         print("Writing mesh file %s ..." % ply_name)
         num_verts = len(node_raw_verts) if ply_binary else len(node_str_list)
@@ -2172,141 +2209,211 @@ def write_ply(image,
 
         return node_str_point, node_str_color, str_faces, H, W, hFov, vFov
 
-def apply_mesh_subsample(verts, colors, faces, pix_xy, config):
-    """平坦区域像素网格降采样：合并 stride×stride 块内的顶点。
+def _verts_photo_pixel(verts, H, W):
+    """把 write_ply 产出的 3D 顶点映回原图像素坐标（row, col）int。
 
-    仅对 alpha==1 的原始像素顶点进行合并。
-    alpha!=1 的顶点（边缘遮挡/外推/修复）保持全分辨率。
+    使用与 UV exporter 相同的归一化相机解析逆（float64 中间量），
+    返回 (N,2) int64，坐标序 = (row, col)，供减面 / 补面 / 四角查找使用。
+    """
+    m = float(max(H, W))
+    k00 = 1.0 / m; k02 = -(W // 2) / m
+    k11 = 1.0 / m; k12 = -(H // 2) / m
+    X = verts[:, 0].astype(np.float64)
+    Y = verts[:, 1].astype(np.float64)
+    Z = verts[:, 2].astype(np.float64)
+    absZ = np.abs(Z)
+    col = (X / absZ - k02) / k00 - 0.5
+    row = (Y / absZ - k12) / k11 - 0.5
+    pix = np.stack([row, col], axis=1)
+    return np.round(pix).astype(np.int64)
+
+
+def _depth_gradient_pixels(verts, pix_xy, is_flat, grad_thresh, eps=1e-6):
+    """平坦像素中 |∇ log|z|| > grad_thresh 的像素集合（log 深度梯度保护）。"""
+    flat_xy = pix_xy[is_flat]
+    if not len(flat_xy):
+        return set()
+    Hh, Ww = flat_xy.max(0) + 1
+    dmap = np.full((int(Hh), int(Ww)), np.nan, np.float32)
+    dmap[flat_xy[:, 0], flat_xy[:, 1]] = np.abs(verts[is_flat, 2].astype(np.float32))
+    logd = np.log(np.where(dmap > 0, dmap, np.nan) + eps)
+    gy, gx = np.gradient(logd)
+    g = np.nan_to_num(np.sqrt(gx * gx + gy * gy), nan=0.0)
+    flat_set = set(map(tuple, flat_xy.tolist()))
+    return {(int(r), int(c)) for r, c in zip(*np.where(g > grad_thresh)) if (r, c) in flat_set}
+
+
+def apply_mesh_subsample(verts, colors, faces, pix_xy, config):
+    """平坦区块降采样减面（块级代表点降采样，文档三规格）。
+
+    平坦区每个 stride×stride 块合并成 1 个代表顶点（组内几何/颜色均值），
+    保护区（α≠1 / 平坦内高 log-深度梯度 / 保护块 ±stride 膨胀 dilate 层）整块原样保留。
+    只靠索引重映射 + 退化面过滤自然减少面，不生成新拓扑。
 
     Args:
         verts:   (N, 3) float32 顶点坐标
-        colors:  (N, 4) uint8 RGBA (alpha=1:原始, 4:边缘, 5:外推)
+        colors:  (N, 4) uint8 RGBA (alpha=1:原始平坦, 2/3:补绘, 4:遮挡, 5:外扩)
         faces:   (M, 3) int32 面索引
-        pix_xy:  (N, 2) int32 像素坐标 (x=row, y=col)
-        config:  需包含 ply_subsample (stride, 默认2)
+        pix_xy:  (N, 2) int 顶点所在原图像素 (row, col)
+        config:  ply_subsample / ply_gradient_threshold / ply_protect_dilate
 
     Returns:
-        new_verts, new_colors, new_faces  (uint8 colors)
+        new_verts, new_colors, new_faces, new_pix_xy   （新顶点 = 块左上代表标签）
     """
-    stride = config.get('ply_subsample', 2)
+    stride = int(config.get('ply_subsample', 2))
     N = len(verts)
-
-    # 1. 区分平坦顶点 (alpha==1) 和非平坦顶点
     alpha = colors[:, 3].astype(np.int32)
     is_flat = (alpha == 1)
 
     if is_flat.sum() < stride * stride:
-        return verts, colors, faces  # 平坦点太少，不降采样
+        return verts, colors, faces, pix_xy   # 平坦点太少 → 原样返回
 
-    # 2. 构建 (x,y) → vertex_index 查找表（仅平坦顶点）
+    grad_thresh = float(config.get('ply_gradient_threshold', 0.02))
+    dilate = int(config.get('ply_protect_dilate', 3))
+
+    # ① 保护块判定（α≠1 像素 / 高梯度像素 / ±stride 膨胀 dilate 层块）
+    prot = {(int(pix_xy[i, 0]), int(pix_xy[i, 1])) for i in range(N) if not is_flat[i]}
+    if grad_thresh > 0:
+        prot |= _depth_gradient_pixels(verts, pix_xy, is_flat, grad_thresh)
+    blk = {(p[0] // stride * stride, p[1] // stride * stride) for p in prot}
+    for _ in range(dilate):
+        blk = blk | {(bx + dbx, by + dby)
+                     for bx, by in blk
+                     for dbx in (-stride, 0, stride)
+                     for dby in (-stride, 0, stride)}
+    protected = blk
+
+    # ② (pixel → vertex) 查找表（仅平坦顶点）
     pix_to_vi = {}
     for i in range(N):
         if is_flat[i]:
-            px, py = int(pix_xy[i, 0]), int(pix_xy[i, 1])
-            pix_to_vi[(px, py)] = i
+            pix_to_vi[(int(pix_xy[i, 0]), int(pix_xy[i, 1]))] = i
 
-    # 2.5 块级边缘保护：如果 stride×stride 块内包含边缘邻域像素，
-    #    整个块的所有像素保持原顶点，不允许部分合并。
-    #    部分合并会导致块内部分像素被合并而相邻像素被保留，
-    #    边界三角面退化成线/点 → 相机移动时出现面空洞（毛刺）。
-    block_protected = set()  # 被保护的块代表坐标
-    edge_adjacent_pix = set()  # 边缘邻域像素（用于后续保护）
-    if stride > 1:
-        # 收集所有非平坦像素坐标
-        nonflat_pix = set()
-        for i in range(N):
-            if not is_flat[i]:
-                px, py = int(pix_xy[i, 0]), int(pix_xy[i, 1])
-                nonflat_pix.add((px, py))
-        # 找到所有边缘邻域的平坦像素
-        for (ex, ey) in nonflat_pix:
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    if dx == 0 and dy == 0:
-                        continue
-                    nkey = (ex + dx, ey + dy)
-                    if nkey in pix_to_vi:
-                        edge_adjacent_pix.add(nkey)
-        # 块级保护：包含边缘邻域像素的整个 stride×stride 块
-        for (px, py) in edge_adjacent_pix:
-            rep_x = (px // stride) * stride
-            rep_y = (py // stride) * stride
-            block_protected.add((rep_x, rep_y))
-        # 扩张保护区三层：密度过渡离深度边缘 6px，相机移动时边界三角形形变不可见
-        expanded = set(block_protected)
-        for _ in range(3):
-            new_expanded = set(expanded)
-            for (bx, by) in expanded:
-                for dbx in (-stride, 0, stride):
-                    for dby in (-stride, 0, stride):
-                        new_expanded.add((bx + dbx, by + dby))
-            expanded = new_expanded
-        block_protected = expanded
-
-    # 3. 构建重映射表：平坦像素合并到 stride 对齐的代表像素
-    #    跳过整个块被保护的像素（边界块全保留）
+    # ③ remap：非保护块内平坦像素 → 块左上代表（代表须存在、平坦、非保护）
     remap = np.arange(N, dtype=np.int32)
     for (px, py), vi in pix_to_vi.items():
-        rep_x = (px // stride) * stride
-        rep_y = (py // stride) * stride
-        if (rep_x, rep_y) in block_protected:
-            continue  # 该像素所在块被整体保护，不合并
-        if rep_x == px and rep_y == py:
-            continue  # 该像素是代表
-        rep_key = (rep_x, rep_y)
-        if rep_key in pix_to_vi and is_flat[pix_to_vi[rep_key]] and (rep_x, rep_y) not in block_protected:
-            remap[vi] = pix_to_vi[rep_key]
+        rep = (px // stride * stride, py // stride * stride)
+        if rep in protected or (px, py) == rep:
+            continue
+        if rep in pix_to_vi:
+            remap[vi] = pix_to_vi[rep]
 
-    # 4. 构建 merge_groups: 代表顶点 → 合并到它的所有顶点
-    merge_groups = {}
+    # ④ 分组：代表顶点 → 组内全部旧顶点
+    groups = {}
     for vi in range(N):
-        target = remap[vi]
-        if target not in merge_groups:
-            merge_groups[target] = []
-        merge_groups[target].append(vi)
+        groups.setdefault(int(remap[vi]), []).append(vi)
+    kept = sorted(groups)
+    kept_arr = np.asarray(kept, dtype=np.int64)
+    N_new = len(kept)
 
-    kept_old = sorted(merge_groups.keys())
-    N_new = len(kept_old)
+    # ⑤ 平均合并：几何 / RGB 均值；α = 组内多数（实际每组 α 恒定=code1）
+    new_verts = np.stack([verts[groups[k]].mean(axis=0) for k in kept], 0).astype(np.float32)
+    rgb = np.stack([colors[groups[k]][:, :3].astype(np.float32).mean(axis=0) for k in kept], 0)
+    new_colors = np.zeros((N_new, 4), dtype=np.uint8)
+    new_colors[:, :3] = np.round(rgb).astype(np.uint8)
+    new_colors[:, 3] = colors[kept_arr, 3]          # 组内 α 恒定（非平坦不并入）
+    new_pix_xy = pix_xy[kept_arr].copy()            # 新顶点像素标签 = 块左上代表
 
-    # 5. 平均合并：新顶点 = 组内所有顶点的均值
-    new_verts = np.zeros((N_new, 3), dtype=np.float32)
-    new_colors = np.zeros((N_new, 4), dtype=np.float32)
-    for new_i, old_i in enumerate(kept_old):
-        group = merge_groups[old_i]
-        new_verts[new_i] = verts[group].mean(axis=0)
-        # RGB 平均（float 避免溢出）
-        new_colors[new_i, :3] = colors[group, :3].astype(np.float32).mean(axis=0)
-        # Alpha: 使用组内出现频率最高的值
-        group_alphas = colors[group, 3]
-        vals, counts = np.unique(group_alphas, return_counts=True)
-        new_colors[new_i, 3] = vals[np.argmax(counts)]
-
-    # 6. 构建 old→new 顶点索引映射
+    # ⑥ old→new 面重映射（不重生成）
     old_to_new = np.zeros(N, dtype=np.int32)
-    for new_i, old_i in enumerate(kept_old):
-        old_to_new[old_i] = new_i
-    for new_i, old_i in enumerate(kept_old):
-        for merged_vi in merge_groups[old_i]:
-            old_to_new[merged_vi] = new_i
-
-    # 7. 面索引重映射（从原始面直接映射，不做重新生成）
+    old_to_new[kept_arr] = np.arange(N_new, dtype=np.int32)
+    for ni, k in enumerate(kept):
+        old_to_new[groups[k]] = ni
     new_faces = old_to_new[faces]
 
-    # 8. 删除所有退化面 + 去重
-    #    两个顶点相同的面 (A,A,B) 面积为零但 GPU 可能渲染为孤立像素点/短线，
-    #    形成点状虚线伪影。必须全部过滤。
+    # ⑦ 退化面全滤 + 精确去重（收敛到粗格化应有的面数）
     valid = ~((new_faces[:, 0] == new_faces[:, 1]) |
               (new_faces[:, 1] == new_faces[:, 2]) |
               (new_faces[:, 2] == new_faces[:, 0]))
     new_faces = new_faces[valid]
-    if len(new_faces) > 0:
+    if len(new_faces) > 1:
         sorted_f = np.sort(new_faces, axis=1)
         _, unique_idx = np.unique(sorted_f, axis=0, return_index=True)
         new_faces = new_faces[np.sort(unique_idx)]
 
-    new_colors = np.round(new_colors).astype(np.uint8)
+    return new_verts, new_colors, new_faces, new_pix_xy
 
-    return new_verts, new_colors, new_faces
+
+def fill_open_cells_precise(verts, colors, faces, pix_xy, H, W, disp_tau=0.05):
+    """精确补细格空洞（增面修复，非减面）：消除撕裂处黑线/细格空洞。
+
+    只补「四角幸存 code-1 顶点齐全 且 对角对未存在 且 四角视差跨度小(同表面)」的单位格：
+      - code-1 优先查表（每像素至多一个代表顶点）；
+      - 对角对已存在（该格已被三角形覆盖）→ 跳过；
+      - 视差跨度 > disp_tau → 跨深度台阶/大撕裂，不连平（与 tear_edges 同源同阈）。
+    返回 (faces, added_count)。verts/colors 不变。
+    """
+    H = int(H); W = int(W)
+    if H <= 1 or W <= 1 or len(faces) == 0 or len(verts) < 4:
+        return faces, 0
+    N = len(verts)
+    # code-1 像素 → 顶点（每像素至多一个 code-1 代表；先到先得=确定性）
+    code1_map = {}
+    for i in range(N):
+        if colors[i, 3] == 1:
+            key = (int(pix_xy[i, 0]), int(pix_xy[i, 1]))
+            if key not in code1_map:
+                code1_map[key] = i
+    if not code1_map:
+        return faces, 0
+    # 面 → 边集合（无序顶点对）
+    edge_set = set()
+    f0 = faces[:, 0]; f1 = faces[:, 1]; f2 = faces[:, 2]
+    for a, b, c in zip(f0, f1, f2):
+        edge_set.add((int(min(a, b)) << 32) | int(max(a, b)))
+        edge_set.add((int(min(b, c)) << 32) | int(max(b, c)))
+        edge_set.add((int(min(c, a)) << 32) | int(max(c, a)))
+    absZ = np.abs(verts[:, 2]).astype(np.float32)
+    disp = np.where(absZ > 0, 1.0 / absZ, 0.0).astype(np.float32)
+
+    added = []
+    processed = set()
+    for (pr, pc), _ in code1_map.items():
+        for cr in (pr - 1, pr):
+            if cr < 0 or cr > H - 2:
+                continue
+            for cc in (pc - 1, pc):
+                if cc < 0 or cc > W - 2:
+                    continue
+                ckey = cr * (W - 1) + cc
+                if ckey in processed:
+                    continue
+                # 四角顶点
+                vi = []
+                ok = True
+                for rr in (cr, cr + 1):
+                    for cc2 in (cc, cc + 1):
+                        v = code1_map.get((rr, cc2))
+                        if v is None:
+                            ok = False
+                            break
+                        vi.append(v)
+                    if not ok:
+                        break
+                if not ok or len(set(vi)) < 4:
+                    processed.add(ckey)
+                    continue
+                # 同表面守卫：四角视差跨度 > disp_tau → 跨撕裂/台阶，不连平
+                d = disp[vi]
+                if float(d.max() - d.min()) > disp_tau:
+                    processed.add(ckey)
+                    continue
+                tl, tr, bl, br = vi
+                if ((min(tl, br) << 32) | max(tl, br)) in edge_set or \
+                   ((min(tr, bl) << 32) | max(tr, bl)) in edge_set:
+                    processed.add(ckey)
+                    continue
+                # 补两条对角桥接（完整覆盖此格）
+                added.append([bl, tl, tr])
+                added.append([tr, br, bl])
+                for u, v in ((bl, tl), (tl, tr), (tr, br), (br, bl)):
+                    edge_set.add((min(u, v) << 32) | max(u, v))
+                processed.add(ckey)
+
+    added_count = len(added)
+    if added_count:
+        faces = np.concatenate([faces, np.asarray(added, dtype=np.int32)], axis=0)
+    return faces, added_count
 
 
 def read_ply(mesh_fi):

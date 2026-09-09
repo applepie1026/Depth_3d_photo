@@ -18,7 +18,9 @@
     </div>
     <div id="fileName">3D Photo — PLY Viewer</div>
     <div class="tb-right">
+      <button id="btnMode" title="视角模式：安全=有限旋转不露洞 / 自由=360°自由旋转">视角: 安全</button>
       <button id="btnLayers" title="alpha 图层过滤">图层</button>
+      <button id="btnSem" title="语义着色（调试：1绿/2红/3橙/4黄/5蓝）">语义</button>
       <button id="btnReset" title="复位 (R)">复位</button>
     </div>
   </header>
@@ -44,7 +46,7 @@
         </div>
         <p class="hint">选择项目的 <b>output</b> 文件夹，随后从上方下拉菜单挑选 PLY 自动渲染<br>
         也可把 .ply 文件 / 文件夹直接拖进窗口<br>
-        左键拖动=旋转视差(陀螺仪)　Shift+拖动=平移视差　滚轮=缩放　R=复位</p>
+        左键拖动=旋转视差(陀螺仪)　滚轮=缩放　R=复位　右上角切换 安全/自由视角</p>
       </div>
 
       <!-- 加载遮罩 -->
@@ -67,19 +69,18 @@
 
   <!-- 底栏 -->
   <footer id="bottombar">
-    <span>X:<b id="stX">0%</b></span>
-    <span>Y:<b id="stY">0%</b></span>
     <span>Yaw:<b id="stYaw">0°</b></span>
     <span>Pitch:<b id="stPitch">0°</b></span>
     <span>FOV:<b id="stFov">53°</b></span>
-    <span id="stCounts"></span>
-    <span class="hint">拖动旋转 ｜ Shift+平移 ｜ 滚轮缩放 ｜ R 复位</span>
+    <span>顶点:<b id="stVerts">—</b></span>
+    <span class="hint">拖动旋转 ｜ 滚轮缩放 ｜ R 复位</span>
   </footer>
 </div>
 
 <!-- 经典脚本按依赖顺序引入（file:// 下禁 ES Module / importmap） -->
 <script src="libs/three.min.js"></script>
 <script src="js/ply-parser.js"></script>
+<script src="js/texture.js"></script>
 <script src="js/scene.js"></script>
 <script src="js/interactions.js"></script>
 <script src="js/layers.js"></script>

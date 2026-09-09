@@ -11,7 +11,7 @@ z_shift_range: [-0.05, -0.05, -0.05, -0.05]
 traj_types: ['double-straight-line', 'double-straight-line', 'circle', 'circle']
 video_postfix: ['dolly-zoom-in', 'zoom-in', 'circle', 'swing']
 specific: ''
-longer_side_len: 640
+longer_side_len: 384
 src_folder: image
 depth_folder: depth
 mesh_folder: mesh
@@ -19,7 +19,10 @@ video_folder: video
 load_ply: False
 save_ply: True
 ply_binary: True  # binary_little_endian (fast), False=ASCII (legacy)
-ply_subsample: 1  # 1=off(recommended), 2=merge 2x2→1(experimental, edge artifacts)
+ply_subsample: 3  # stride：平坦区块降采样（1=off 全分辨率基线，3=现行文档口径）
+face_mode: quad   # 建网发面模式：quad=4-邻域内点每格 2 三角（面数约半）；fan=传统 4-fan 回退
+ply_gradient_threshold: 0.02  # log 深度梯度保护阈值（平坦内超此也保护，防跨深度台阶合并）
+ply_protect_dilate: 3         # 保护块 ±stride 两轴膨胀层数（护轮廓过渡带）
 fast_mode: False   # 默认开启：跳过边界外推 + 只跑一轮补全(~10s)；置 False 得完整外推(alpha=5)+双轮补全(~50s)
 inference_video: True
 gpu_ids: 0
@@ -27,10 +30,10 @@ offscreen_rendering: False
 img_formats: ['.jpg', '.jpeg', '.png']
 depth_format: '.npy'
 require_midas: False
-depth_threshold: 0.008
+depth_threshold: 0.05   # 撕裂判据；同时是平滑 disp_tau 与补面同表面守卫（同源同阈）
 ext_edge_threshold: 0.002
-sparse_iter: 5
-filter_size: [7, 7, 5, 5, 5]
+sparse_iter: 3
+filter_size: [7, 5, 3, 5, 5]
 sigma_s: 4.0
 sigma_r: 0.5
 redundant_number: 12
@@ -55,6 +58,13 @@ anti_flickering: True
 use_depth_anything: True
 depth_anything_ckpt: checkpoints/depth_anything_v2_vits.pth
 depth_anything_encoder: vits          # vits / vitb / vitl / vitg
-depth_anything_input_size: 420        # must be multiple of 14
+depth_anything_input_size: 350        # must be multiple of 14
 depth_anything_disp_gamma: 0.5       # outlier clip + pow compress (limited effect due to min-max norm)
 disp_rescale: 0.8                   # key param: smaller=less parallax (default 3.0, DA-V2建议1.0-2.0)
+
+# ── UV 纹理 PLY 导出（export_uv_textured_ply.py，uv_export=True 时在 write_ply 内触发）──
+uv_export: True                 # UV PLY 总开关（可关，支持 legacy-only 对照运行）
+uv_tex_maxlen: 1024             # 内嵌纹理长边 cap px；0=原图
+uv_extrapolation: 60            # EXTR 画布外扩偏移（代数相消，值不影响 UV 映射）
+uv_edge_smooth_iters: 2         # 撕裂边几何平滑迭代数；0=关闭（字节级回归基线）
+uv_edge_smooth_wall: 0          # v4.1 墙侧纳入预留；0 = v4 行为（仅近侧）

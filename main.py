@@ -163,6 +163,7 @@ def process_image(sample, config, device, models):
     assert depth_feat_model is not None, "depth_feat_model is None!"
 
     print(f"\n[Step 4/5] 3D photo inpainting (this may take a while)...")
+    config['uv_ref_img'] = sample['ref_img_fi']   # 供 write_ply 尾部 UV 纹理导出使用
     rt_info = write_ply(image, depth, sample['int_mtx'], mesh_fi, config,
                         rgb_model, depth_edge_model, depth_edge_model, depth_feat_model)
 

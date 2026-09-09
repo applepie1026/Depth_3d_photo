@@ -15,11 +15,14 @@
   /* ---------------- 可调参数集中处 ---------------- */
   PV.CONFIG = {
     // 旋转视差（拖拽主交互，陀螺仪手感：前景/背景围绕对焦平面反向移动）
-    // 加载后由 measure.js 按模型测量并覆写 state.yawLimit/pitchLimit/yawSensDeg/
-    // pitchSensDeg；此处三个常量仅作“未测量模型/空态”的默认回退。
+    // 安全模式限幅 = measure.js 初值 + 渲染探针标定（scene.js calibrateSafeLimits）；
+    // 以下 ROT_SENS_DEG / MAX_YAW / MAX_PITCH 仅作“未测量模型/空态”的默认回退。
     ROT_SENS_DEG: 0.08,         // 每 px 度数（默认回退）
     MAX_YAW: 8,                 // 度（默认回退）
     MAX_PITCH: 8,               // 度（默认回退）
+    // —— 自由模式（360°）：yaw 无限位，pitch 软限防 up 向量退化
+    ROT_SENS_FREE: 0.12,        // 每 px 度数（固定值，避免小限幅模型一拖转半圈）
+    PITCH_CAP_FREE: 85,         // 度（±90° lookAt up 向量退化 → 85 软限）
     // —— 按模型自适应限幅（measure.js 使用；缺省写这里，独立测试亦可内置默认）
     PX_FULL: 300,               // 满摆≈此拖距（px），sens = limit / PX_FULL
     LIMIT_FLOOR_DEG: 3,         // 限幅下限（保守兜底）
@@ -27,21 +30,22 @@
     LIMIT_FALLBACK_DEG: 8,      // 无 alpha=5 外推边界时的限幅（与旧硬限幅一致）
     CAL_K: 5.0,                 // 标定常数（锚定“moon ±8° 已露洞 → 落 ~5.2°”，见 measure.js 头注）
     CAL_O: 0.2,                 // 遮挡保守阻尼（深度 gap 越大越收紧）
-    // 平移视差（Shift+拖拽；planeW 归一化单位，scene 内 offset = norm·planeW）
-    PAN_SENS_N: 0.0006,         // 每 px
-    MAX_T_N: 0.06,              // 满幅 = 半画面宽的 6%
+    // —— 渲染探针（模式 A 加载期标定，见 scene.js calibrateSafeLimits）
+    PROBE_FLOOR_DEG: 0.25,      // 二分下限；低于此仍露底（无外扩带文件）→ 限幅 0（近静态）
     // 滚轮/捏合 FOV 缩放（相对 origFov 的度数偏移，不受场景尺度影响）
     SCROLL_FOV_DEG: 3,
+    SAFE_FOV_MIN_OFF: -3,       // 安全模式 FOV 下限（zoom-out 露底 → 只许推近 0）
     WHEEL_FOV_SENS_DEG: 0.0075, // 每归一化滚行 px（400px ≈ 3°）
     PINCH_FOV_SENS_DEG: 0.02,   // 每捏合 px
     // 低通插值系数
-    LOWPASS_TRANS: 0.10,
     LOWPASS_ROT: 0.10,
     LOWPASS_FOV: 0.12,
     // 渲染
     BG: 0x181818,
-    PIXEL_RATIO_CAP: 3,
-    MAT_SIDE: THREE.FrontSide   // 已确认决策：背面剔除
+    PIXEL_RATIO_CAP: 2,        // pixelRatio 上限 = min(dpr,2)（评审 P2：原方向写反）
+    MAT_SIDE: THREE.DoubleSide, // 文档四验证口径：2.5D 网格背面可见性需要
+    PIVOT_RATIO: 0.4,           // 枢轴深度 = focusZ × 此比（近端侧，前景稳）
+    VIEW_MODE_KEY: 'plyv_view_mode'  // 模式记忆（localStorage）
   };
   var cfg = PV.CONFIG;
 
@@ -50,25 +54,26 @@
   var stage = $('stage');
   var fileNameEl = $('fileName');
   var appbar = $('appbar'), plySelect = $('plySelect'), plyCount = $('plyCount');
-  var stX = $('stX'), stY = $('stY'), stYaw = $('stYaw'), stPitch = $('stPitch'),
-      stFov = $('stFov'), stCounts = $('stCounts');
+  var stYaw = $('stYaw'), stPitch = $('stPitch'), stFov = $('stFov'), stVerts = $('stVerts');
+  var btnMode = $('btnMode');
   var welcome = $('welcome'), loading = $('loading'), dropmask = $('dropmask');
   var loadText = $('loadText'), progressFill = $('progressFill');
   var layerPanel = $('layerPanel'), layerList = $('layerList');
+  var btnSem = $('btnSem');
   var inFolder = $('inFolder');
 
   /* ---------------- 状态 ---------------- */
   var state = {
-    // 平移（目标 / 当前）
-    tTx: 0, tTy: 0, cTx: 0, cTy: 0,
-    // 旋转（度）
+    // 旋转（度；free 模式 yawT/yawC 自由累计，显示时归一化到 (-180,180]）
     yawT: 0, yawC: 0, pitchT: 0, pitchC: 0,
     // FOV（fovOff = 相对 origFov 的偏移，度）
     tFov: 53, cFov: 53, fovOff: 0,
     origFov: 53,
-    // 旋转限幅/灵敏度（按模型测量，加载时写入；复位不归零）
+    // 旋转限幅/灵敏度（measure.js 初值 + 探针标定，加载时写入；复位不归零）
     yawLimit: null, pitchLimit: null,
     yawSensDeg: null, pitchSensDeg: null,
+    // 视角模式：'safe'（有限旋转不露洞）| 'free'（360° 自由）
+    viewMode: 'safe',
     dragging: false,
     // 当前模型
     pointCount: 0, faceCount: 0, loadedName: ''
@@ -82,12 +87,14 @@
   var r = PV.createRenderer(cfg, stage);
   PV.bindInteractions(r.canvas, state, cfg);
 
-  function pct(v) { return (Math.round(v / cfg.MAX_T_N * 100) || 0) + '%'; }
   function deg(v) { return (Math.round(v) || 0) + '°'; }
+  function normYaw(v) {   // free 模式 360° 累计角 → 显示 (-180, 180]
+    var d = v % 360;
+    if (d > 180) d -= 360; else if (d < -180) d += 360;
+    return d;
+  }
   r.setStats(function (s) {
-    stX.textContent = pct(s.cTx);
-    stY.textContent = pct(s.cTy);
-    stYaw.textContent = deg(s.yawC);
+    stYaw.textContent = deg(s.viewMode === 'free' ? normYaw(s.yawC) : s.yawC);
     stPitch.textContent = deg(s.pitchC);
     stFov.textContent = deg(s.cFov);
   });
@@ -162,40 +169,67 @@
       }
     }).then(function (data) {
       if (my !== loadSeq) return;   // 已被更新的加载取代
-      // 组装模型
-      r.setModel(data);
-      currentLayers = PV.buildLayers(data.alphas, data.indices);
+      // 解码内嵌纹理（PNG → THREE.Texture），异步完成后再建模型
+      var texKeys = Object.keys(data.textures || {});
+      var texMap = {};
+      return Promise.all(texKeys.map(function (k) {
+        return PV.bytesToTexture(data.textures[k], r.maxAnisotropy).then(function (t) {
+          if (t) texMap[k] = t;
+        });
+      })).then(function () {
+        if (my !== loadSeq) return;
+        // 组装模型（submeshes + 纹理）
+        r.setModel(data, texMap);
+        currentLayers = PV.buildLayers(data.alphas, data.indices);
 
-      // 按模型测量旋转限幅/灵敏度（单遍几何测量，见 js/measure.js）
-      var lim = PV.measureRotModel(data, cfg);
-      state.yawLimit = lim.yawLimit;
-      state.pitchLimit = lim.pitchLimit;
-      state.yawSensDeg = lim.yawSensDeg;
-      state.pitchSensDeg = lim.pitchSensDeg;
-      console.log('[measure]', lim.diag, 'limit yaw/pitch =',
-        state.yawLimit.toFixed(2), '/', state.pitchLimit.toFixed(2),
-        'sens =', state.yawSensDeg.toFixed(4), '/', state.pitchSensDeg.toFixed(4));
+        // 按模型测量旋转限幅/灵敏度（单遍几何测量，见 js/measure.js）——探针初值
+        var lim = PV.measureRotModel(data, cfg);
+        state.yawLimit = lim.yawLimit;
+        state.pitchLimit = lim.pitchLimit;
+        state.yawSensDeg = lim.yawSensDeg;
+        state.pitchSensDeg = lim.pitchSensDeg;
+        console.log('[measure]', lim.diag, 'limit yaw/pitch =',
+          state.yawLimit.toFixed(2), '/', state.pitchLimit.toFixed(2));
 
-      // 复位相机 + 同步状态
-      state.origFov = data.vFov ? Math.round(data.vFov * 180 / Math.PI) : 53;
-      state.pointCount = data.vertexCount;
-      state.faceCount = data.triangleCount;
-      PV.resetState(state);
+        // 模式 A 标定：渲染探针二分（只收紧不放宽；失败回退 measure 初值）
+        var probe = r.calibrateSafeLimits({
+          yawInit: state.yawLimit, pitchInit: state.pitchLimit,
+          cap: cfg.LIMIT_CEIL_DEG, floor: cfg.PROBE_FLOOR_DEG
+        });
+        if (probe.ok) {
+          state.yawLimit = probe.yawLimit;
+          state.pitchLimit = probe.pitchLimit;
+          console.log('[probe] ok, limit yaw/pitch =',
+            probe.yawLimit.toFixed(2), '/', probe.pitchLimit.toFixed(2), probe.diag);
+        } else {
+          console.warn('[probe] failed, fallback to measure limits:', probe.reason);
+        }
+        // 灵敏度跟随最终限幅：满摆 ≈ PX_FULL 拖距（free 模式不用此值）
+        state.yawSensDeg = state.yawLimit / (cfg.PX_FULL || 300);
+        state.pitchSensDeg = state.pitchLimit / (cfg.PX_FULL || 300);
 
-      // 底栏统计
-      stCounts.textContent = cnCount(data.vertexCount) + '点 / ' + cnCount(data.triangleCount) + '面';
+        // 复位相机 + 同步状态
+        state.origFov = data.vFov ? Math.round(data.vFov * 180 / Math.PI) : 53;
+        state.pointCount = data.vertexCount;
+        state.faceCount = data.triangleCount;
+        PV.resetState(state);
+        setSemantic(false);   // 语义开关复位
 
-      // 图层面板（默认全选）
-      layerEnabled = {};
-      currentLayers.labels.forEach(function (a) { layerEnabled[a] = true; });
-      buildLayerPanel();
-      r.setVisibleIndex(null);
+        // 底栏统计（仅顶点数）
+        stVerts.textContent = cnCount(data.vertexCount);
 
-      state.loadedName = PV.filePath(file);
-      setStatus(state.loadedName);
-      if (plySelect.value !== state.loadedName) plySelect.value = state.loadedName;
-      layerPanel.classList.add('hidden');
-      showLoading(false);
+        // 图层面板（默认全选）
+        layerEnabled = {};
+        currentLayers.labels.forEach(function (a) { layerEnabled[a] = true; });
+        buildLayerPanel();
+        r.setVisibleIndex(null);
+
+        state.loadedName = PV.filePath(file);
+        setStatus(state.loadedName);
+        if (plySelect.value !== state.loadedName) plySelect.value = state.loadedName;
+        layerPanel.classList.add('hidden');
+        showLoading(false);
+      });
     }).catch(function (err) {
       if (my !== loadSeq) return;
       console.error(err);
@@ -204,6 +238,54 @@
       alert('PLY 解析失败: ' + (err && err.message ? err.message : err));
     });
   }
+
+  /* ---------------- 语义着色开关（调试） ---------------- */
+  function setSemantic(on) {
+    r.setSemantic(on);
+    state.semanticOn = on;
+    btnSem.classList.toggle('active', on);
+  }
+  btnSem.addEventListener('click', function () {
+    if (!r.hasModel) { alert('请先加载一个 PLY'); return; }
+    setSemantic(!state.semanticOn);
+  });
+
+  /* ---------------- 视角模式（安全 / 自由，见《前端视角调整技术分析与实施报告》§4） ---------------- */
+  function layersFiltered() {
+    if (!currentLayers) return false;
+    for (var i = 0; i < currentLayers.labels.length; i++) {
+      if (!layerEnabled[currentLayers.labels[i]]) return true;
+    }
+    return false;
+  }
+  /** 图层过滤激活时安全模式的无洞保证不适用 → 按钮灰显提示 */
+  function updateModeHint() {
+    var filtered = layersFiltered();
+    btnMode.classList.toggle('dimmed', filtered && state.viewMode === 'safe');
+    btnMode.title = filtered
+      ? '图层过滤激活——安全模式的无洞保证不适用（恢复全选后有效）'
+      : '视角模式：安全=有限旋转不露洞 / 自由=360°自由旋转';
+  }
+  function setViewMode(mode, skipSave) {
+    state.viewMode = (mode === 'free') ? 'free' : 'safe';
+    btnMode.textContent = '视角: ' + (state.viewMode === 'free' ? '自由' : '安全');
+    btnMode.classList.toggle('active', state.viewMode === 'free');
+    if (!skipSave) {
+      try { localStorage.setItem(cfg.VIEW_MODE_KEY, state.viewMode); } catch (_) {}
+    }
+    // 切回安全：目标角/FOV 收回限内（低通自动平滑，不跳变）
+    PV.clampTargetsToLimits(state, cfg);
+    updateModeHint();
+  }
+  btnMode.addEventListener('click', function () {
+    setViewMode(state.viewMode === 'safe' ? 'free' : 'safe');
+  });
+  // 初始模式：localStorage 记忆（默认安全）
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem(cfg.VIEW_MODE_KEY); } catch (_) {}
+    setViewMode(saved === 'free' ? 'free' : 'safe', true);
+  })();
 
   /* ---------------- 采集入口：选文件夹 / 拖拽 ---------------- */
   function addFiles(files) {
@@ -292,11 +374,13 @@
       label.appendChild(cnt);
       layerList.appendChild(label);
     });
+    updateModeHint();
   }
 
   function applyLayerFilter() {
     var idx = PV.mergeVisible(currentLayers, layerEnabled, null);
     r.setVisibleIndex(idx);
+    updateModeHint();
   }
 
   /* ---------------- 测试钩子（供自动化验证 / 排查，体积很小） ---------------- */

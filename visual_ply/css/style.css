@@ -38,6 +38,8 @@ html, body {
   white-space: nowrap;
 }
 #topbar button:hover { background: rgba(255,255,255,.10); color: #fff; }
+#topbar button.active { background: #e94560; border-color: #e94560; color: #fff; }
+#topbar button.dimmed { opacity: .45; }
 #fileName {
   font-size: 13px;
   font-weight: 600;
