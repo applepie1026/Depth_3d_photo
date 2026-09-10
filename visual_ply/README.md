@@ -41,7 +41,7 @@ visual_ply/
 
 - **file:// 三红线对策**：经典脚本（无 ES Module）、File API 读盘（无 fetch）、无 Worker（分片异步让出主线程）。
 - **坐标变换**：解析时 `y=-y, z=-z`，与旧版 Flask 服务端一致；颜色直接用原始 sRGB 字节（r147 无输出色彩变换 = 旧版“sRGB→线性 + SRGB 输出”的净恒等），不做额外转换。
-- **空洞抑制（旋转限幅按模型自适应）**：不再写死 ±8°——加载时 `js/measure.js` 从 mesh 自身单遍测量「抗旋转能力」并写入 `state.yawLimit/pitchLimit`：① alpha=5 外推边界相对原图画幅的超框宽度（每侧 p99，弱侧取 min）② 近/远深度杠杆臂（gap 驱动遮挡保守阻尼、lever 描述轨道视差远平面滑移）③ 画幅宽高比（yaw/pitch 逐轴独立）。限幅公式与标定常数见 `js/measure.js` 头注与 `CONFIG.CAL_K/CAL_O`；无 alpha=5（fast_mode）回退 `LIMIT_FALLBACK_DEG=8`。灵敏度随限幅自适应：`sens = limit / PX_FULL`（满摆≈300px），不再“拖 100px 打满”。材质 `CONFIG.MAT_SIDE` 为 `FrontSide`（背面剔除，按确认决策）。图层过滤开关**不**联动重算限幅（保持加载时的测量值）。
+- **空洞抑制（旋转限幅按模型自适应）**：不再写死 ±8°——加载时 `js/measure.js` 从 mesh 自身单遍测量「抗旋转能力」并写入 `state.yawLimit/pitchLimit`：① alpha=5 外推边界相对原图画幅的超框宽度（每侧 p99，弱侧取 min）② 近/远深度杠杆臂（gap 驱动遮挡保守阻尼、lever 描述轨道视差远平面滑移）③ 画幅宽高比（yaw/pitch 逐轴独立）。限幅公式与标定常数见 `js/measure.js` 头注与 `CONFIG.CAL_K/CAL_O`；无 alpha=5（未外推文件，如 `extrapolate_border: False`）回退 `LIMIT_FALLBACK_DEG=8`。灵敏度随限幅自适应：`sens = limit / PX_FULL`（满摆≈300px），不再“拖 100px 打满”。材质 `CONFIG.MAT_SIDE` 为 `DoubleSide`（2.5D 网格背面可见）。图层过滤开关**不**联动重算限幅（保持加载时的测量值）。
 - **交互修订（2026-09-06）**：拖拽改为主驱动旋转视差（陀螺仪），平移移至 Shift+拖拽并按 planeW 归一化，滚轮改为 FOV 度数偏移（±3°）——修复原常数在真实场景尺度下平移/缩放不可感知的问题。
 - **Safari 桌面版**不支持 `webkitdirectory`，请改用“多选文件”或拖拽。
 - 大文件（`longer_side_len` 提高后 PLY 可能 >100MB）解析期间 UI 不冻结；每张输入图对应一个 PLY（`output/<图名>/mesh/<图名>.ply`）。

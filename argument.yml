@@ -1,70 +1,306 @@
-depth_edge_model_ckpt: checkpoints/edge-model.pth
-depth_feat_model_ckpt: checkpoints/depth-model.pth
-rgb_feat_model_ckpt: checkpoints/color-model.pth
-MiDaS_model_ckpt: MiDaS/model.pt
-use_boostmonodepth: False
-fps: 30
-num_frames: 60
-x_shift_range: [0.00, 0.00, -0.01, -0.01]
-y_shift_range: [0.00, 0.00, -0.01, -0.01]
-z_shift_range: [-0.05, -0.05, -0.05, -0.05]
-traj_types: ['double-straight-line', 'double-straight-line', 'circle', 'circle']
-video_postfix: ['dolly-zoom-in', 'zoom-in', 'circle', 'swing']
-specific: ''
-longer_side_len: 384
+# ══════════════════════════════════════════════════════════════════════════════
+#  3D-Photo-Inpainting 全流程配置
+#
+#  加载方式：main.py 直接 yaml.safe_load 本文件，没有命令行参数，改完重跑 main.py 即生效。
+#
+#  分区顺序 = 算法执行顺序：
+#    0 路径与基础  →  1 补全网络权重  →  2 阶段1 深度估计  →  3 阶段2 深度后处理
+#    →  4 阶段3 LDI 建网与逐层补全  →  5 阶段4 PLY 输出与减面
+#    →  6 阶段5 UV 纹理 PLY 导出  →  7 阶段6 相机轨迹与视频渲染
+#
+#  键的先后顺序不影响行为（全仓库没有遍历或回写配置的代码），分区只为可读。
+#  少数标着「不生效」的键是历史遗留：保留它们是为了不破坏与上游 argument.yml 的键位对照。
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+# ══ 0. 路径与基础 ═════════════════════════════════════════════════════════════
+
+# 输入图像目录（唯一的真实输入目录）。填错会提示「没有找到图片」并退出。
 src_folder: image
+
+# 扫描输入图的后缀列表。
+# ⚠ 必须是列表；误写成字符串（如 '.jpg'）会被逐字符迭代（'.'、'j'…）导致匹配不到任何图片。
+img_formats: ['.jpg', '.jpeg', '.png']
+
+# 非空 = 只处理这一张图，按**不含扩展名**的文件名精确匹配，并跳过交互选择。
+# 匹配失败只打一行 WARNING，然后照常走「全部/交互选择」。
+specific: ''
+
+# ⚠ 下面三个目录键的值**在主流程里不生效** —— 每图的实际输出路径是
+#   output/<图名>/{depth,bilateral,mesh,video}，由 main.py 用字面量拼接。
+#   depth_folder 在主流程启动时被读一次拼 sample['depth_fi']，随即被覆写，
+#   只有离线直接调用 utils.get_MiDaS_samples 时才有意义；
+#   mesh_folder / video_folder 则从未被读取过（main.py 只把它们覆写掉）。
 depth_folder: depth
 mesh_folder: mesh
 video_folder: video
-load_ply: False
-save_ply: True
-ply_binary: True  # binary_little_endian (fast), False=ASCII (legacy)
-ply_subsample: 3  # stride：平坦区块降采样（1=off 全分辨率基线，3=现行文档口径）
-face_mode: quad   # 建网发面模式：quad=4-邻域内点每格 2 三角（面数约半）；fan=传统 4-fan 回退
-ply_gradient_threshold: 0.02  # log 深度梯度保护阈值（平坦内超此也保护，防跨深度台阶合并）
-ply_protect_dilate: 3         # 保护块 ±stride 两轴膨胀层数（护轮廓过渡带）
-fast_mode: False   # 默认开启：跳过边界外推 + 只跑一轮补全(~10s)；置 False 得完整外推(alpha=5)+双轮补全(~50s)
-inference_video: True
-gpu_ids: 0
-offscreen_rendering: False
-img_formats: ['.jpg', '.jpeg', '.png']
+
+# 深度文件扩展名。必须含 npy（代码据此决定走 np.load 还是 imageio.imread 分支），
+# 且须与深度后端实际写盘的格式一致，否则读盘报错。
 depth_format: '.npy'
+
+# 使用的 GPU 编号。
+# ⚠ 必须是 int 且 ≥ 0。写成 "0"（字符串）、负数或浮点数都会**静默退回 CPU**（代码用 isinstance 判定）。
+gpu_ids: 0
+
+# True 时 vispy 走 EGL 离屏渲染，供没有显示器的远程服务器使用。
+# 本地有显示器时保持 False；设 True 却没有可用的 EGL 会导致启动失败。
+offscreen_rendering: False
+
+
+# ══ 1. 补全网络权重（三个缺一不可）═══════════════════════════════════════════
+
+# 边缘补全网 Inpaint_Edge_Net 权重。
+depth_edge_model_ckpt: checkpoints/edge-model.pth
+
+# 深度补全网 Inpaint_Depth_Net 权重（按 strict 方式加载，键名不符即报错）。
+depth_feat_model_ckpt: checkpoints/depth-model.pth
+
+# 颜色补全网 Inpaint_Color_Net 权重。
+rgb_feat_model_ckpt: checkpoints/color-model.pth
+
+
+# ══ 2. 阶段 1：深度估计 ══════════════════════════════════════════════════════
+#
+#  三个后端按 if/elif 顺序取**第一个为 True** 的：
+#      use_boostmonodepth  >  use_depth_anything  >  require_midas
+#  三者全为 False 时不会自动回退，只会静默不产出深度文件、后续步骤读盘失败。
+
+# 是否启用 Depth Anything V2 —— 当前**实际生效的后端**（因上面 use_boostmonodepth 为 False 而命中）。
+use_depth_anything: True
+
+# DA-V2 权重路径。没有默认值，删掉这个键会直接 KeyError。
+depth_anything_ckpt: checkpoints/depth_anything_v2_vits.pth
+
+# DA-V2 规格：vits / vitb / vitl / vitg。
+# ⚠ 必须与 depth_anything_ckpt 指向的权重规格一致，否则按错误的结构建模、加载时报形状不匹配。
+# 代码内默认值是 vitl（≠ 此处的 vits）——删掉这个键会退回 vitl 并加载 vits 权重而出错。
+depth_anything_encoder: vits
+
+# 推理输入边长。建议取 14 的倍数（ViT patch 尺寸），但**不强制**：非 14 倍数会被自动向上圆整。
+# 调大 → 更精细，显存与耗时上升。代码内默认值是 518（≠ 此处的 350）。
+depth_anything_input_size: 350
+
+# DA-V2 动态范围压缩系数，两步走：先按 98 分位裁剪离群值，再做 disp^gamma。
+#   DA-V2 输出的动态范围远大于 MiDaS（depth 比可达 60× vs 3×），少数极端高值会主导下游的
+#   min-max 归一化、导致相机视差过激。两步都实际有效：分位截断改变了归一化所除的那个 max，
+#   而幂压缩是非线性的，min-max 消不掉它。
+#   <1 压缩高端，越小越「平」、越大越「深」；置 1.0 则两步全部跳过。
+depth_anything_disp_gamma: 0.5
+
+# BoostMonocularDepth 后端（优先级最高）。分块推理、深度边界比 MiDaS 更锐利，
+# 但强依赖外部仓库 BoostingMonocularDepth/（当前不存在）且更慢。
+use_boostmonodepth: False
+
+# MiDaS 后端（优先级最低，当前被 use_depth_anything 短路）。CPU 推理。
 require_midas: False
-depth_threshold: 0.05   # 撕裂判据；同时是平滑 disp_tau 与补面同表面守卫（同源同阈）
-ext_edge_threshold: 0.002
+
+# ⚠ 运行时休眠：只在 require_midas 为 True 的分支内才会被求值。
+# 该权重文件当前不在库中，可用 python download.py 获取。
+MiDaS_model_ckpt: MiDaS/model.pt
+
+
+# ══ 3. 阶段 2：深度后处理（尺寸归一化 → 视差转深度 → 双边滤波）════════════════
+
+# 工作分辨率：把输出图与深度统一缩放到长边 = 此值。
+# 调大 → 精度高，但显存与耗时按面积平方增长；调小 → 快但糊。
+longer_side_len: 384
+
+# ★ 控制相机运动视差幅度最关键的一档。归一化视差乘上它，随后 depth = 1/max(disp, 0.05)。
+#   调大 → 视差大、景深更「深」；调小 → 更「平」。
+# 注意三处默认值不同：read_MiDaS_depth 函数签名 10、main.py 调用处 3.0、本文件 0.8
+#   （DA-V2 输出动态范围远大于 MiDaS，故大幅调低）。
+# ⚠ 副作用：max(disp, 0.05) 会把归一化后 < 0.05/0.8 ≈ 6.25% 的像素一律压成 depth=20 的平面，
+#   所以调小 disp_rescale 会扩大这片「全平背景」。
+disp_rescale: 0.8
+
+# 双边滤波迭代次数。调大 → 更平滑，但耗时线性增长。
+# ⚠ 须 ≤ len(filter_size)，否则取 filter_size[i] 越界 IndexError。
 sparse_iter: 3
+
+# 每次迭代的窗口边长，第 i 轮用第 i 项（本配置只用到前 3 项：7 → 5 → 3）。
+# ⚠ 每项须为奇数：代码用 w//2 取半径并构造 (2*midpt+1)² 的核，偶数会导致维度不符。
+# 调大 → 更糊更慢。也可以直接写成标量，则每轮都用同一个窗口。
 filter_size: [7, 5, 3, 5, 5]
+
+# 空间高斯 σ：exp(-(x²+y²)/2σs²)。调大 → 空间权重更宽、跨更远的像素参与平均；
+# 调小 → 只信任近邻。
 sigma_s: 4.0
+
+# 值域（深度）高斯 σ：exp(-(Δd)²/2σr²)。调大 → 跨更大的深度差仍参与平均（可能糊掉深度台阶）；
+# 调小 → 几乎只保留同深度的像素。
 sigma_r: 0.5
-redundant_number: 12
-background_thickness: 20
-context_thickness: 40
-background_thickness_2: 10
-context_thickness_2: 20
-discount_factor: 1.00
-color_refine_iter: 30  # 颜色融合扩展像素数 (默认5, 越大修复边界越自然)
-log_depth: True
-largest_size: 768
-depth_edge_dilate: 8
-depth_edge_dilate_2: 5
+
+
+# ══ 4. 阶段 3：LDI 建网与逐层补全 ═══════════════════════════════════════════
+
+# ★ 全项目最核心的阈值，**被 5 个语义迥异的环节共用**：
+#     ① tear_edges 主撕裂判据 —— 断开遮挡边，形成 LDI 分层
+#     ② group_edges 的对角判据（mesh.py）
+#     ③ fill_open_cells_precise 补面的「同表面守卫」—— 防止跨大撕裂连平
+#     ④ 撕裂边几何平滑的 disp_tau（UV 导出）
+#     ⑤ 双边滤波的深度不连续检测 —— 每轮迭代都跑，决定能否跨台阶平滑
+#   调大 → 撕裂更少、层更少、更连贯，但前后景容易粘连；
+#   调小 → 层更多、立体感更强，但碎层与补全量上升、更慢。
+#   改一处五处联动，调整前务必预期到全部影响。
+depth_threshold: 0.05
+
+# 是否做 8 方向边界外推（把画外的深度与颜色幻觉出来）。
+# False → 相机移动时画布四周会露出灰底 #181818；但减面等后处理不受影响。
 extrapolate_border: True
+
+# 画布外扩边距（像素）。它同时决定了网格坐标原点的整体平移量。
+# 调大 → 画布与节点数按 (H+2T)(W+2T) 增长、外扩余量更大。
+# ⚠ 即使 extrapolate_border 为 False 它也照常生效 —— 它只是画布 padding。
 extrapolation_thickness: 15
+
+# 第 1 轮补全：背景（远侧）扩展圈数。调大 → 远侧取景带更厚、修补更稳但更慢；0 → 几乎不取背景。
+background_thickness: 20
+
+# 第 1 轮补全：前景侧上下文带宽度。
+# ⚠ 设为 0 会**跳过整个修复流程**（filter_edge 与 context_and_holes 直接 return）。
+# 调大 → 上下文更多、外扩更远、耗时增加。
+context_thickness: 40
+
+# 第 2 轮补全用的背景圈数。注意「_2」指的是**第 2 轮补全**，不是「第二层」。
+background_thickness_2: 10
+
+# 第 2 轮补全用的上下文圈数，语义同上。
+context_thickness_2: 20
+
+# 上下文腐蚀的起始宽度。调大 → 保留更厚的 context 带；调小到 0 → erode_context_cc 直接置空。
+# 代码内部还会自适应收缩（比例 > 0.3 时继续减）。
+depth_edge_dilate: 8
+
+# 两处用途：① 边缘路径长度裁剪（超过 2N 则减去 N）；② refine_depth_around_edge 的膨胀迭代次数。
+# 调大 → 待处理的脏带更宽、深度过渡更硬。
+depth_edge_dilate_2: 5
+
+# 只保留面积最大的 N 个深度边缘连通域，重映射 edge_id，截断碎片以加速。
+# 调小 → 小碎边直接丢弃，用速度换质量；调大 → 覆盖更全，但补全时间近似线性增长。
+# ⚠ 0 = 不限制（不是「全删」）。
 max_depth_edges: 60
+
+# 首次边缘补全后再额外多跑 2 轮，把新得到的路径当输入继续补，让边缘更连续。
+# True → 边缘更连续、耗时增加；False → 只跑单轮。
 repeat_inpaint_edge: True
-crop_border: [0.03, 0.03, 0.05, 0.03]
+
+# 对边缘网络的输出做「> 阈值」二值化，决定新增深度边缘的位置。
+# 调大 → 新边缘更少更保守；调小 → 噪声边缘变多、修复结果更碎。
+ext_edge_threshold: 0.002
+
+# 冗余边阈值，两处用途：① 规模 > 此值的边缘连通域被整段判为「冗余」跳过；
+# ② 端点补边时要求 point_to_amount < 此值才允许连边。
+# 调大 → 保留更多大边缘（修复更全但更慢）；调小 → 大量边缘被丢弃。
+redundant_number: 12
+
+# 送深度补全网络的是 log(z) 零均值化（True）还是线性零均值化（False）。
+# 对数域跨数量级深度更稳。注意边界外推恒用对数域，不受此项控制。
+log_depth: True
+
+# 颜色补全 patch 的目标缩放尺寸（会向下对齐到 128 的倍数，768 恰好 = 6×128）。
+# 调大 → 颜色修复在更高分辨率上跑、更清晰更慢。
+# ⚠ 只作用于**颜色网**；深度网与边缘网用的是代码内硬编码的 unit_length=128。
+largest_size: 768
+
+# 边缘颜色细化的 BFS **环数**（不是像素数）。调大 → 颜色融合向外扩更多环、边界过渡更自然、耗时增；
+# 0 → 直接跳过。代码内默认值是 5（≠ 此处的 30）。
+color_refine_iter: 30
+
+
+# ══ 5. 阶段 4：PLY 输出与减面 ═══════════════════════════════════════════════
+
+# 是否写出 .ply。
+# ⚠ 它同时门控**整条尾部处理链** —— 减面、精确补面、UV 导出都要求 save_ply 且 ply_binary。
+#   置 False 不只是「不落盘」，而是连减面与 UV 导出一起关掉、write_ply 直接返回内存数组。
+save_ply: True
+
+# 渲染阶段的数据来源：True 走 read_ply 重新读盘，False 用内存里的返回值。
+# ⚠ 它不影响 write_ply 是否执行（写盘照常）。若设 True 但
+#   output/<图名>/mesh/<图名>.ply 不存在，会打开失败。
+load_ply: False
+
+# True = binary_little_endian（读写快、体积小）；False = ASCII（legacy）。
+# ⚠ False 会连带跳过面去重，并关掉整条减面/补面/UV 链。
+ply_binary: True
+
+# 建网发面模式。
+#   quad：四向各恰有 1 个邻居的内点只发 SE/NW 两条对角，每格 2 三角、面数约减半；
+#         缺邻居或多层堆叠的节点回退到传统 4-fan 填缝。
+#   其它值（含 fan）= 传统 4-fan 全铺，面数多、缝隙少。
+face_mode: quad
+
+# 平坦区块降采样 stride：平坦区每个 stride×stride 的块合并为 1 个代表顶点。
+# 1 = 关闭（全分辨率基线）；调大 → 顶点面数大幅下降、细节丢失。
+# 仅 save_ply 且 ply_binary 时有效。
+ply_subsample: 3
+
+# log 深度梯度保护阈值：平坦区内 |∇log|z|| 超过此值的像素列入保护区，
+# 防止跨深度台阶的块被合并出斜三角。调大 → 保护更少、减面更狠但更易跨台阶；0 → 关闭该保护。
+ply_gradient_threshold: 0.02
+
+# 保护块沿 ±stride 两轴额外膨胀的层数（护住轮廓过渡带）。
+# 调大 → 保护带更厚（块数按约 9^dilate 增长）、减面率下降。
+ply_protect_dilate: 3
+
+
+# ══ 6. 阶段 5：UV 纹理 PLY 导出 ═════════════════════════════════════════════
+
+# UV 单文件 PLY 总开关（在 write_ply 尾部触发，同样要求 save_ply 且 ply_binary）。
+# True  → 额外写出 <name>_uv.ply，并把平滑后的顶点回灌给 legacy PLY（两份几何逐位一致）；
+# False → 只出 legacy binary PLY（可做对照运行）。
+uv_export: True
+
+# 内嵌前景纹理的长边上限（px），超限先按 INTER_AREA 做面积平均降采样。
+# 0 = 用原图。调大 → 纹理更清晰、PLY 体积增大。
+uv_tex_maxlen: 1024
+
+# EXTR 画布外扩偏移。**代数相消**：上游加、下游减，取值不影响 UV 映射，只影响中间画布量。
+# 保留它是为了与离线 CLI 的默认值保持一致。
+uv_extrapolation: 60
+
+# 撕裂边几何平滑的迭代数（只改 X/Y、保持 Z 不变）。
+# 调大 → 撕裂边更平，但可能过度收缩；0 = 关闭，作为字节级回归基线。
+uv_edge_smooth_iters: 2
+
+# ⚠ 当前不生效：mesh.py 调用 UV 导出时并不传该参数，代码永远取默认的 False。
+# 它是 v4.1「拼接边墙侧纳入」的预留键位，保留以便后续接线。
+uv_edge_smooth_wall: 0
+
+
+# ══ 7. 阶段 6：相机轨迹与视频渲染 ═══════════════════════════════════════════
+#
+# ⚠ 下面 5 个列表（traj_types / x_shift_range / y_shift_range / z_shift_range /
+#   video_postfix）**长度必须相等**，代码里有 assert 强制；同一下标 i 描述同一条轨迹。
+
+# 视频帧率。只影响播放速度与文件时长（时长 = num_frames/fps），不改变画面内容。
+fps: 30
+
+# 每条轨迹的帧数。调大 → 更长更平滑、耗时线性增长；调小 → 播放卡顿。
+# 注意 circle 轨迹的角步长也由它决定（np.arange(-2, 2, 4/num_frames)）。
+num_frames: 60
+
+# 每条轨迹的路径类型，只识别三种：straight-line / double-straight-line / circle。
+# ⚠ 写成其它字符串会让 path_planning 在返回前变量未绑定 → UnboundLocalError。
+traj_types: ['double-straight-line', 'double-straight-line', 'circle', 'circle']
+
+# ★ 下面三行是调**相机运动幅度**的唯一入口，逐条对应 traj_types。
+# x / y 是水平与垂直的平移振幅，调大 → 对应方向的视差更明显；
+# z 是推拉振幅，符号决定推还是拉，调大 → 推拉与景深变化更猛。
+x_shift_range: [0.00, 0.00, -0.01, -0.01]
+y_shift_range: [0.00, 0.00, -0.01, -0.01]
+z_shift_range: [-0.05, -0.05, -0.05, -0.05]
+
+# ⚠ 双重语义：① 输出视频的文件名后缀 <图名>_<postfix>.mp4；
+#             ② **含子串 'dolly' 时才启用 dolly-zoom 相机**（FOV 与深度联动的推拉变焦）。
+#   改这个名字会同时改掉输出文件名，并可能静默关掉推拉变焦效果。
+video_postfix: ['dolly-zoom-in', 'zoom-in', 'circle', 'swing']
+
+# 3× 超采样渲染 + 高斯模糊 + 降采样，抑制逐帧闪烁。
+# ⚠ 代价是像素量约 9 倍（不是 3 倍），渲染显著变慢。False → 直接 1× 渲染。
 anti_flickering: True
 
-# Depth Anything V2 (optional depth backend, default off)
-use_depth_anything: True
-depth_anything_ckpt: checkpoints/depth_anything_v2_vits.pth
-depth_anything_encoder: vits          # vits / vitb / vitl / vitg
-depth_anything_input_size: 350        # must be multiple of 14
-depth_anything_disp_gamma: 0.5       # outlier clip + pow compress (limited effect due to min-max norm)
-disp_rescale: 0.8                   # key param: smaller=less parallax (default 3.0, DA-V2建议1.0-2.0)
-
-# ── UV 纹理 PLY 导出（export_uv_textured_ply.py，uv_export=True 时在 write_ply 内触发）──
-uv_export: True                 # UV PLY 总开关（可关，支持 legacy-only 对照运行）
-uv_tex_maxlen: 1024             # 内嵌纹理长边 cap px；0=原图
-uv_extrapolation: 60            # EXTR 画布外扩偏移（代数相消，值不影响 UV 映射）
-uv_edge_smooth_iters: 2         # 撕裂边几何平滑迭代数；0=关闭（字节级回归基线）
-uv_edge_smooth_wall: 0          # v4.1 墙侧纳入预留；0 = v4 行为（仅近侧）
+# 渲染后按比例裁边再拉回原尺寸。
+# ⚠ 顺序是 **[上, 左, 下, 右]**，注意不是 CSS 的 上/右/下/左。
+# 四项全 0 会整段跳过。调大 → 画面被裁得更多；可用来去掉外推边界露出的一圈。
+crop_border: [0.03, 0.03, 0.05, 0.03]

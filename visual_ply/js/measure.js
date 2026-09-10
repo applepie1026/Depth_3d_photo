@@ -14,7 +14,7 @@
  * 灵敏度随限幅自适应：sens = limit / PX_FULL —— 满摆 ≈ PX_FULL 拖距，跨模型手感一致，
  * 不再“拖 100px 就打满”。
  *
- * 无 alpha=5（fast_mode 等未外推文件）→ LIMIT_FALLBACK_DEG，与旧硬限幅逐字节一致。
+ * 无 alpha=5（未外推文件，如 `extrapolate_border: False`）→ LIMIT_FALLBACK_DEG，与旧硬限幅逐字节一致。
  *
  * 依赖：data 为 parsePLY 产物 { positions(已 y=-y,z=-z → 深度=-z), alphas, W, H,
  *        hFov, vFov, vertexCount }。纯 CPU 单遍 O(Nv)，无 GPU / 渲染依赖；
