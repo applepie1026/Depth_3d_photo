@@ -2132,7 +2132,8 @@ def write_ply(image,
                         EXTR=float(config.get('uv_extrapolation', 60)),
                         tex_maxlen=int(config.get('uv_tex_maxlen', 0)),
                         edge_smooth_iters=int(config.get('uv_edge_smooth_iters', 2)),
-                        disp_tau=float(config.get('depth_threshold', 0.05)))
+                        disp_tau=float(config.get('depth_threshold', 0.05)),
+                        tex_mask_radius=int(config.get('uv_tex_mask_radius', 2)))
                     verts_arr = verts_sm      # 平滑后 verts → legacy 与 UV PLY 几何一致
         node_raw_verts = verts_arr.tolist()
         node_raw_colors = colors_arr.tolist()

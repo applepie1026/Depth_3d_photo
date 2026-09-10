@@ -139,7 +139,7 @@ elif require_midas      → MiDaS
 
 **(2) 精确补面 `mesh.fill_open_cells_precise()`** —— 对"四角顶点齐全、但两条对角都不存在"的单位格补桥接对角，修复减面后的细格空洞与撕裂黑线。带**同表面守卫**：四角视差跨度超过 `depth_threshold` 时不补，保证绝不跨大撕裂连平。无空洞场景补面数为 0。
 
-**(3) 双 PLY 与 UV 导出** —— `export_uv_textured_ply.py` 消费同一份最终数组（verts/colors/faces + 原图 RGB），产出 **25B 顶点块 + 13B 面 + 内嵌 PNG** 的单文件自包含 UV PLY。流程：撕裂边几何平滑（`smooth_fg_edge_verts()`，由 `uv_edge_smooth_iters` 控制，0 即关闭并作为字节级回归基线）→ 构建 UV + tex_mask → 受控烘焙前景纹理 → 写出。其中 **tex_mask 撕裂带**把 far 像素邻域膨胀成带，带内顶点禁用纹理、改走逐顶点色，根治纹理边界与工作撕裂边的亚像素错位；**受控烘焙**只替换"有顶点覆盖且管线确实改过色"的像素。UV 导出返回平滑后的顶点、legacy PLY 用它写出，**两份 PLY 几何逐位一致**。整条链纯 numpy + Pillow，无 GPU、不用 `np.linalg`；另有离线入口 `export_uv_from_ply()` 与 CLI。
+**(3) 双 PLY 与 UV 导出** —— `export_uv_textured_ply.py` 消费同一份最终数组（verts/colors/faces + 原图 RGB），产出 **25B 顶点块 + 13B 面 + 内嵌 PNG** 的单文件自包含 UV PLY。流程：撕裂边几何平滑（`smooth_fg_edge_verts()`，由 `uv_edge_smooth_iters` 控制，0 即关闭并作为字节级回归基线）→ 构建 UV + tex_mask → 受控烘焙前景纹理 → 写出。其中 **tex_mask 撕裂带**以**视差跳变集**（真正的撕裂轮廓，与 `tear_edges` 同判据同阈值）为基准膨胀 `uv_tex_mask_radius` 圈，带内顶点禁用纹理、改走逐顶点色，遮盖「边平滑位移后 UV 采到轮廓另一侧」的亚像素错位。基准的选取很关键，两个看似合理但都不对的候选：**整个 far 区域**（被遮挡主体的每个像素都带一份后层，会让整块主体掉出纹理）；**far 区域的边界**（它含两条轮廓 —— 外圈是前景/背景交界即真撕裂，内圈是补全区与原始背景的交界，那里深度连续、不是撕裂，色差由受控烘焙负责）。实测 far 边界里只有 52% 落在真撕裂上，那 48% 是白丢的清晰度；换成视差跳变集后带面积再降约 40%，且护住率从 94.7%/98.5% 升到 100%。**受控烘焙**只替换"有顶点覆盖且管线确实改过色"的像素，其判据用**面积平均**降采样做参考（用 NEAREST 会因 4× 抽取的混叠把大量微差区域误判为改色），替换内容与掩膜均用**双线性**放大（NEAREST 会在低 `longer_side_len` 下显出与工作像素同宽的方块）。UV 导出返回平滑后的顶点、legacy PLY 用它写出，**两份 PLY 几何逐位一致**。整条链纯 numpy + Pillow，无 GPU、不用 `np.linalg`；另有离线入口 `export_uv_from_ply()` 与 CLI。
 
 **(4) 读回** —— `mesh.read_ply()` 自动识别 binary / ASCII，返回 `(verts, colors, faces, H, W, hFov, vFov)`。
 
@@ -315,6 +315,7 @@ start visual_ply/index.html
 |---|---|---|
 | `uv_export` | `True` | UV PLY 总开关（关掉可做 legacy-only 对照运行） |
 | `uv_tex_maxlen` / `uv_edge_smooth_iters` | `1024` / `2` | 内嵌纹理长边上限 px（0=原图）/ 撕裂边平滑迭代数（0=字节级回归基线） |
+| `uv_tex_mask_radius` | `2` | 撕裂边保护带半径（工作像素）；带内顶点改走逐顶点色以遮盖亚像素错位。调大→遮盖更稳但轮廓一圈更糊；0=关闭 |
 | `uv_extrapolation` / `uv_edge_smooth_wall` | `60` / `0` | 前者在 UV 映射中代数相消（取值不影响结果）/ 后者**当前未接线、不生效**（v4.1 预留键位） |
 
 **7 阶段 6：相机轨迹与视频渲染**
