@@ -962,10 +962,13 @@ def read_MiDaS_depth(disp_fi, disp_rescale=10., h=None, w=None):
     else:
         disp = imageio.imread(disp_fi).astype(np.float32)
     disp = disp - disp.min()
-    disp = cv2.blur(disp / disp.max(), ksize=(3, 3)) * disp.max()
+    # 注意：blur 与 resize 都是线性算子，原来的 `disp / disp.max() ... * disp.max()`
+    # 包围写法在实数上恒等（正比缩放在线性算子下可交换），却多付 2 次全数组除法
+    # 与 2 次 max() 归约。此处已去掉，仅剩下面这一处真正的缩放。
+    disp = cv2.blur(disp, ksize=(3, 3))
     disp = (disp / disp.max()) * disp_rescale
     if h is not None and w is not None:
-        disp = resize(disp / disp.max(), (h, w), order=1) * disp.max()
+        disp = resize(disp, (h, w), order=1)
     depth = 1. / np.maximum(disp, 0.05)
 
     return depth

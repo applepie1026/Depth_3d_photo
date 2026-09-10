@@ -38,12 +38,22 @@ def run_depth_anything(img_path, src_folder, depth_folder, ckpt_path,
         ckpt_path: DA-V2 权重 .pth 路径
         encoder: 编码器规格 (vits/vitb/vitl/vitg)
         device: torch device 字符串
-        input_size: 推理输入尺寸（必须 14 的倍数）
-        target_w: 输出长边尺寸
+        input_size: 推理输入尺寸。⚠ 它拟合的是**短边**（transform 用 lower_bound，
+            短边对齐到 input_size），实际网络张量按宽高比推导、两边再各自向上取整到
+            14 的倍数 —— 所以 1024x768 的图在 350 下实际网络输入是 462x350，不是 350。
+            非 14 倍数不会报错，只会被静默圆整。
+        target_w: 输出 .npy 的长边尺寸（视差图分辨率）。0/None = 保持原图分辨率。
+            ⚠ 它**不改变 mesh 的分辨率**（那由 longer_side_len 钉死），但**会改变 mesh 的内容**：
+            重采样路径与本函数内 98 分位裁剪所处的分辨率都随之变化，几何会有差异。
+            调高它不会增加真实细节：网络原生长边由 input_size 决定，超过的部分是插值放大。
         disp_gamma: 动态范围压缩系数 (默认 0.5, <1 压缩高端值减少视差)
     """
     if encoder not in _DEPTH_ANYTHING_V2_CONFIGS:
         raise ValueError(f"Unknown encoder '{encoder}'. Choose: {list(_DEPTH_ANYTHING_V2_CONFIGS.keys())}")
+
+    if input_size % 14 != 0:
+        print(f"  [DA-V2] 提示: input_size={input_size} 不是 14 的倍数，"
+              f"网络输入会被自动向上圆整到 14 的倍数（不会报错）。建议显式取 14 的倍数。")
 
     # 1. 加载模型
     cfg = _DEPTH_ANYTHING_V2_CONFIGS[encoder]
@@ -60,15 +70,26 @@ def run_depth_anything(img_path, src_folder, depth_folder, ckpt_path,
 
     # 3. 推理
     #    DA-V2 DPT 输出头为 ReLU → 输出 ≥0，高值=近(disparity语义)
+    #    注意 infer_image 内部会把网络输出 bilinear 插值回**原图分辨率**再返回，
+    #    所以这里拿到的是原图尺寸的视差图，下一步再由我们降采样到目标分辨率。
     with torch.no_grad():
-        disp = model.infer_image(raw_image, input_size)   # (H, W) float, disparity
+        disp = model.infer_image(raw_image, input_size)   # (H, W) 原图尺寸, disparity
 
-    # 3a. 动态范围压缩（两步）
+    # 4. 降采样到目标输出分辨率（长边 = target_w）
+    #    放在动态范围压缩**之前**。原实现的顺序相反（先在全分辨率裁剪/gamma、
+    #    之后再缩放），等于让 98 分位统计与整个幂运算白跑在远大于目标的网格上。
+    #    ⚠ 这会改变数值结果 —— 降采样后离群值已被 INTER_AREA 平均进邻居，
+    #    分位阈值随之变化、裁剪力度不同。
+    if not target_w:                      # 0/None = 不缩放，保持原图分辨率
+        target_w = max(h, w)
+    scale = target_w / max(h, w)
+    th, tw = int(round(h * scale)), int(round(w * scale))
+    disp = cv2.resize(disp, (tw, th), interpolation=cv2.INTER_AREA)
+
+    # 5. 动态范围压缩（两步）
     #    DA-V2 ReLU 输出动态范围极大，少数极端高值会主导 read_MiDaS_depth 的 min-max
     #    归一化，导致 depth 比达 60x（MiDaS 仅 3x），相机运动视差过激。
-    #
-    #    第1步: 裁剪离群值 — 用 98 分位数截断少数极高 disparity 像素
-    #    第2步: 幂压缩 — gamma < 1 进一步压缩高端值
+    #    第1步: 98 分位截断离群值；第2步: disp^gamma 幂压缩（gamma<1 压缩高端）
     if disp_gamma != 1.0:
         disp = np.maximum(disp, 0)
         clip_val = np.percentile(disp, 98)
@@ -76,18 +97,11 @@ def run_depth_anything(img_path, src_folder, depth_folder, ckpt_path,
             disp = np.clip(disp, 0, clip_val)
         disp = np.power(disp, disp_gamma)
 
-    # 4. 按 640 长边缩放（与 MiDaS/BoostMono 保持一致）
-    scale = target_w / max(h, w)
-    th, tw = int(round(h * scale)), int(round(w * scale))
-    disp = cv2.resize(disp, (tw, th), interpolation=cv2.INTER_AREA)
-
-    # 5. 写盘：存 disparity 的 .npy（read_MiDaS_depth 期望的格式）
+    # 6. 写盘：存 disparity 的 .npy（read_MiDaS_depth 期望的格式）
+    #    这里存的是**视差**、不是深度。main.py 随后会读取它、换算成深度并按工作
+    #    分辨率另存一份；换算前会先把它备份为 <name>_raw.npy（同为视差语义）。
     base = os.path.splitext(os.path.basename(img_path))[0]
     np.save(os.path.join(depth_folder, base + '.npy'), disp.astype(np.float32))
-
-    # 6. 可视化 PNG（复用 MiDaS_utils.write_depth 做 min-max 归一化）
-    from MiDaS.MiDaS_utils import write_depth
-    write_depth(os.path.join(depth_folder, base), disp, bits=2)
 
     # 释放显存
     del model

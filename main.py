@@ -11,6 +11,7 @@
 
 import numpy as np
 import os
+import shutil
 import sys
 import time
 import copy
@@ -94,7 +95,10 @@ def process_image(sample, config, device, models):
             encoder=config.get('depth_anything_encoder', 'vitl'),
             device=str(device),
             input_size=config.get('depth_anything_input_size', 518),
-            target_w=640,
+            # 深度图输出长边；0/未设 = 跟随工作分辨率 (longer_side_len)。
+            # 它不改变 mesh 的分辨率（那由 longer_side_len 决定），但会改变 mesh 的内容
+            # （重采样路径与 98 分位裁剪的分辨率随之变化），故调整会得到不同的 PLY。
+            target_w=config.get('depth_anything_output_long_side') or config['longer_side_len'],
             disp_gamma=config.get('depth_anything_disp_gamma', 0.5),
         )
     elif config['require_midas'] is True:
@@ -102,8 +106,10 @@ def process_image(sample, config, device, models):
                   config['MiDaS_model_ckpt'], MonoDepthNet, MiDaS_utils, target_w=640)
 
     # 确定输出尺寸
+    # 用 mmap_mode='r' 只读 header 拿 shape，避免为取尺寸而完整载入整份深度数组
+    # （后面 read_MiDaS_depth 还会再读一遍真正的数据）。
     if 'npy' in config['depth_format']:
-        config['output_h'], config['output_w'] = np.load(sample['depth_fi']).shape[:2]
+        config['output_h'], config['output_w'] = np.load(sample['depth_fi'], mmap_mode='r').shape[:2]
     else:
         config['output_h'], config['output_w'] = imageio.imread(sample['depth_fi']).shape[:2]
 
@@ -123,7 +129,13 @@ def process_image(sample, config, device, models):
                             config['output_h'], config['output_w'])
     mean_loc_depth = depth[depth.shape[0] // 2, depth.shape[1] // 2]
 
-    # 保存原始深度图
+    # 保存深度图。此前先把 DA-V2 的产出备份为 <name>_raw.npy —— 下面这次 np.save
+    # 会覆盖同一路径 (sample['depth_fi'])，不备份的话高分辨率版本就丢了。
+    # ⚠ 语义差异：<name>_raw.npy 是 DA-V2 的**视差 (disparity)**、未经 1/disp 转换；
+    #    而 <name>.npy 是**深度**。两者定义域不同，不要混用。
+    if config.get('use_depth_anything', False) is True:
+        shutil.copyfile(sample['depth_fi'], os.path.join(depth_dir, img_name + '_raw.npy'))
+
     np.save(os.path.join(depth_dir, img_name + '.npy'), depth)
     save_depth_visualization(depth, os.path.join(depth_dir, img_name + '_depth.png'))
     imageio.imwrite(os.path.join(depth_dir, img_name + '_input.png'), image)

@@ -77,9 +77,22 @@ depth_anything_ckpt: checkpoints/depth_anything_v2_vits.pth
 # 代码内默认值是 vitl（≠ 此处的 vits）——删掉这个键会退回 vitl 并加载 vits 权重而出错。
 depth_anything_encoder: vits
 
-# 推理输入边长。建议取 14 的倍数（ViT patch 尺寸），但**不强制**：非 14 倍数会被自动向上圆整。
-# 调大 → 更精细，显存与耗时上升。代码内默认值是 518（≠ 此处的 350）。
-depth_anything_input_size: 350
+# DA-V2 网络输入边长 —— ★ 这是提升深度**细节**的唯一有效旋钮。
+# ⚠ 它拟合的是**短边**：transform 用 lower_bound，短边对齐到此值，长边按宽高比推导，
+#   两边再各自向上取整到 14 的倍数。所以实际网络张量 ≠ 此值
+#   （例：取 350 时，一张 1024×768 的图实际网络输入是 462×350，不是 350）。
+#   非 14 倍数不报错，只会被静默圆整（代码会打一行提示）；建议直接取 14 的倍数。
+# 调大 → ViT 看到更多 token、细节更足，显存与耗时上升。代码内默认值是 518（删键会退回该值）。
+depth_anything_input_size: 392
+
+# DA-V2 产出深度图的长边（px）。0 = 跟随 longer_side_len（即与 mesh 工作分辨率一致）。
+# 与 longer_side_len 的关系：本键**不改变 mesh 的分辨率**（那由 longer_side_len 钉死），
+#   但**会改变 mesh 的内容** —— 重采样路径、以及 98 分位裁剪所处的分辨率都随之变化。
+#   实测同一张图：本键 =384 得 93640 顶点，=960 得 95933 顶点，几何确有差异。
+# ⚠ 调高它**不会增加真实细节** —— 网络原生长边由上面的 depth_anything_input_size 决定
+#   （见该键说明），超过它的部分都是插值放大出来的。想提升细节请调上面那一项。
+# 产物：<name>_raw.npy 是此分辨率的原始视差；<name>.npy 仍是工作分辨率的深度。
+depth_anything_output_long_side: 0
 
 # DA-V2 动态范围压缩系数，两步走：先按 98 分位裁剪离群值，再做 disp^gamma。
 #   DA-V2 输出的动态范围远大于 MiDaS（depth 比可达 60× vs 3×），少数极端高值会主导下游的

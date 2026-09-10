@@ -35,10 +35,11 @@ image/*.jpg
    │  select_images —— specific 指定 / 单图自动 / 多图交互选择
    ▼
 [1] 深度估计   run_depth_anything(默认) / run_boostmonodepth / run_depth
-   │     └─► output/<name>/depth/<name>.npy（视差）+ <name>_depth.png
+   │     └─► depth/<name>.npy（视差）+ <name>_raw.npy（DA-V2 原始视差副本，保留）
    ▼
 [2] read_MiDaS_depth   视差 → 深度 = 1/max(disp,0.05)，上限 disp_rescale
-   │    尺寸归一化到 longer_side_len；记录图像中心深度 mean_loc_depth
+   │    归一化到工作分辨率 longer_side_len；记录 mean_loc_depth
+   │    深度按工作分辨率覆盖写回 <name>.npy（故最终它是深度、不是视差）
    ▼
 [3] sparse_bilateral_filtering   保边去噪   └─► output/<name>/bilateral/
    ▼
@@ -76,9 +77,10 @@ output/<name>/mesh/<name>.ply ──► read_ply ──► output_3d_photo（vis
 参数量是模型规模、不是文件大小（实际权重 vits ≈ 99MB、vitb ≈ 390MB）。
 
 - **输出即视差** —— DPT 输出头用 ReLU，输出 ≥0 且"近大远小"，与 MiDaS 语义一致，故**原样存盘、不做转换**；真正的视差→深度反转在后面 `read_MiDaS_depth()` 里。
-- **动态范围压缩（两步）** —— DA-V2 输出动态范围远大于 MiDaS（depth 比可达 60× vs 3×），少数极端高值会主导后续 min-max 归一化、导致视差过激。故先按 **98 分位裁剪**离群值，再做 **`disp^gamma`** 幂压缩（`depth_anything_disp_gamma`，默认 0.5）；`disp_gamma == 1.0` 时两步全跳过。
-- **`depth_anything_input_size` 建议取 14 的倍数**（ViT patch 尺寸），但不强制 —— 非 14 倍数会被自动向上圆整，不会报错：配置 350，代码内默认 518。`encoder` 代码内默认 `vitl` 而配置是 `vits`，删掉该键会回退到 `vitl` 去加载并不存在的权重。
-- 输出缩放到长边 640 存 float32 `.npy`，复用 MiDaS 的 `write_depth` 出 16bit 可视化 PNG；推理后 `del model` + 清 CUDA 缓存，**但每张图都会重新加载一次模型**。
+- **两级分辨率（互相独立）** —— ① `depth_anything_input_size`（392）拟合的是**短边**：实际网络张量按宽高比推导、两边再各自向上取整到 14 的倍数，所以实际张量 ≠ 此值（例：取 350 时，1024×768 的图实际输入是 **462×350**）。**这是提升深度细节的唯一有效旋钮** —— 超过网络原生长边的部分都是插值放大出来的。 ② `depth_anything_output_long_side`（默认 `0` = 跟随 `longer_side_len`）决定存盘深度图的长边；它**不改变 mesh 的分辨率**（那由 `longer_side_len` 钉死），但**会改变 mesh 的内容** —— 重采样路径与分位裁剪所处的分辨率随之变化。
+- **动态范围压缩（两步）** —— DA-V2 输出动态范围远大于 MiDaS（depth 比可达 60× vs 3×），少数极端高值会主导后续 min-max 归一化、导致视差过激。故先降采样到目标分辨率，再做 **98 分位裁剪** + **`disp^gamma`** 幂压缩（`depth_anything_disp_gamma`，默认 0.5）；`disp_gamma == 1.0` 时两步全跳过。
+- **产物** —— `depth/<name>_raw.npy` 是该分辨率的**原始视差**（disparity，未经 `1/disp` 转换）；`depth/<name>.npy` 是**工作分辨率的深度**。两者定义域不同，不要混用。
+- `encoder` 代码内默认 `vitl` 而配置是 `vits`，删掉该键会回退到 `vitl` 去加载并不存在的权重。推理后 `del model` + 清 CUDA 缓存，**但每张图都会重新加载一次模型**。
 
 ### 3.2 其他后端与后端选择
 
@@ -269,7 +271,8 @@ start visual_ply/index.html
 | `use_depth_anything` | `True` | ← **当前实际生效的后端** |
 | `use_boostmonodepth` / `require_midas` | False / False | 优先级 BoostMono > DA-V2 > MiDaS；三者全关**无回退**，静默无深度产出 |
 | `depth_anything_ckpt` · `depth_anything_encoder` | `.../depth_anything_v2_vits.pth` · `vits` | 两者规格必须一致（代码内默认 encoder=`vitl`，删键会退回而出错） |
-| `depth_anything_input_size` | `350` | 建议取 14 的倍数；**非 14 倍数会被自动向上圆整**，不报错（代码内默认 518） |
+| `depth_anything_input_size` | `392` | ★ 深度细节的唯一有效旋钮。⚠ 拟合**短边**，实际网络张量 ≠ 此值（例：350 时 1024×768 实际输入 462×350）；非 14 倍数被静默圆整（代码内默认 518） |
+| `depth_anything_output_long_side` | `0` | 存盘深度图长边；`0` = 跟随 `longer_side_len`。⚠ 不改 mesh 的**分辨率**，但改 mesh 的**内容**（实测 384 vs 960 → 93640 vs 95933 顶点） |
 | `depth_anything_disp_gamma` | `0.5` | 两步动态范围压缩：98 分位裁剪 + `disp^gamma`；1.0 = 关闭 |
 | `MiDaS_model_ckpt` | `MiDaS/model.pt` | 休眠键（仅 `require_midas` 为 True 时求值）；文件不在库中 |
 
