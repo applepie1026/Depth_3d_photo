@@ -291,15 +291,18 @@ def _open_rgb(rgb_path):
 
 
 def _resize(img, w, h, interp='area'):
-    """把 (H,W,C) uint8 图缩放到 (h,w)。interp: area(面积平均) / nearest。"""
+    """把 (H,W,C) uint8 图缩放到 (h,w)。interp: area(面积平均) / linear(双线性) / nearest。
+
+    注意 cv2.INTER_AREA 在**放大**时会退化成最近邻，所以放大必须用 'linear'。
+    """
     if img.shape[0] == h and img.shape[1] == w:
         return img
     if cv2 is not None:
-        flag = cv2.INTER_AREA if interp == 'area' else cv2.INTER_NEAREST
+        flag = {'area': cv2.INTER_AREA, 'linear': cv2.INTER_LINEAR}.get(interp, cv2.INTER_NEAREST)
         out = cv2.resize(img, (int(w), int(h)), interpolation=flag)
         return out
     # PIL 回退
-    resample = Image.BOX if interp == 'area' else Image.NEAREST
+    resample = {'area': Image.BOX, 'linear': Image.BILINEAR}.get(interp, Image.NEAREST)
     pil = Image.fromarray(img).resize((int(w), int(h)), resample)
     return np.asarray(pil)
 
@@ -347,11 +350,21 @@ def make_fg_texture(rgb_path, verts, colors, H, W, EXTR, tex_maxlen=0):
             bake_wk = taken & (diff > 0)
             bake = bake_wk
         else:                                       # 主流：纹理 ≠ 工作分辨率
-            surf_up = _resize(surface, FW, FH, 'nearest')     # 工作像素 → 整块 texel
-            orig_wk = _resize(orig, W, H, 'nearest')          # 只作比较（内核噪声）
+            # 用双线性放大（而非 NEAREST）：工作像素的栅格若按整块 texel 铺开，
+            # 在 longer_side_len 偏小（如 256→1024 即 4×4 texel 方块）时会显出明显方块感。
+            surf_up = _resize(surface, FW, FH, 'linear')      # 工作像素 → 平滑放大到整张纹理
+            # 比较参考必须用**公平降采样**（面积平均）。原先用 NEAREST：它是规则网格的
+            # 4× 抽取，与 surface 的「逐顶点点采样」采的是**不同的原图像素**，于是差值被
+            # 混叠主导 —— 实测在「管线什么都没改」的理想情况下，就有 42%(L=384)/45%(L=256)
+            # 的像素越过 TEX_BAKE_THRESH，且噪声随工作分辨率下降而放大。结果是与原图仅
+            # 微差的区域被大量误判为「改过色」并替换成低分辨率的 surf_up。
+            # 实测改后烘焙面积（占工作像素）384: 15.8%→4.1%，256: 22.1%→4.6%。
+            orig_wk = _resize(orig, W, H, 'area')
             diff = np.abs(surface.astype(np.int16) - orig_wk.astype(np.int16)).max(-1)
             bake_wk = taken & (diff > TEX_BAKE_THRESH)
-            bake = _resize(bake_wk.astype(np.uint8), FW, FH, 'nearest').astype(bool)
+            # 掩膜同样平滑放大后取中点阈值：NEAREST 会让烘焙区边界呈现与工作像素同宽的
+            # 方块阶梯。（先乘 255 再比较，使「未发生缩放」的早退分支与缩放分支量纲一致。）
+            bake = _resize(bake_wk.astype(np.uint8) * 255, FW, FH, 'linear') >= 128
         composite = orig.copy()
         composite[bake] = surf_up[bake]             # 只替换「管线真改色」区
         img = composite
